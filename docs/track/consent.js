@@ -3,16 +3,20 @@
  * (Google Analytics and PostHog).
  *
  * The Worker marks <html data-consent-region="eu"> for visitors from the EU, EEA, UK and
- * Switzerland. There, Tag Manager stays unloaded until the visitor clicks "Accept all".
- * Everywhere else it loads at once (opt-out), and "Cookie settings" lets the visitor turn it off.
+ * Switzerland. There, Tag Manager stays unloaded until the visitor accepts, and a small bar at the
+ * bottom asks. Everywhere else Tag Manager loads at once (opt-out) and no bar appears; "Cookie
+ * settings" in the footer opens the same bar so the visitor can turn tracking off.
+ *
+ * The x closes the bar and counts as Reject. The choice is kept for six months in the cc_cookie cookie.
  *
  * Tag Manager loads only on marketbase.dev itself. On the workers.dev preview and other hosts nothing
  * is tracked unless the address carries ?track=1 (kept for the tab), to test a tracking change.
  */
 (function () {
   var GTM_ID = 'GTM-KHLK7VNR';
-  var CC_SRC = 'https://cdn.jsdelivr.net/npm/vanilla-cookieconsent@3.1.0/dist/cookieconsent.umd.js';
-  var eu = document.documentElement.getAttribute('data-consent-region') === 'eu';
+  var root = document.documentElement;
+  var eu = root.getAttribute('data-consent-region') === 'eu';
+  var PRIVACY = '' || root.getAttribute('data-privacy-url') || '';
 
   var live = /(^|\.)marketbase\.dev$/.test(location.hostname);
   try {
@@ -32,7 +36,6 @@
     document.head.appendChild(s);
   }
 
-  // A choice already made is stored by CookieConsent in the cc_cookie cookie.
   function storedChoice() {
     try {
       var m = document.cookie.match(/(?:^|; )cc_cookie=([^;]*)/);
@@ -44,99 +47,77 @@
     }
   }
 
+  function store(ok) {
+    var v = encodeURIComponent(JSON.stringify({ categories: ok ? ['necessary', 'analytics'] : ['necessary'] }));
+    document.cookie = 'cc_cookie=' + v + '; path=/; max-age=15552000; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');
+  }
+
   var choice = storedChoice();
   if (choice === true || (choice === null && !eu)) loadGTM();
 
-  var css = '#cc-main{--cc-font-family:Inter,system-ui,sans-serif;--cc-modal-border-radius:0;--cc-btn-border-radius:0;--cc-pm-toggle-border-radius:0;' +
-    '--cc-bg:#0F0F0F;--cc-primary-color:#F6F7F8;--cc-secondary-color:#A4A8B0;--cc-link-color:#F6F7F8;' +
-    '--cc-btn-primary-bg:#0f766e;--cc-btn-primary-border-color:#0f766e;--cc-btn-primary-color:#FFFFFF;' +
-    '--cc-btn-primary-hover-bg:#0f766e;--cc-btn-primary-hover-border-color:#0f766e;--cc-btn-primary-hover-color:#FFFFFF;' +
-    '--cc-btn-secondary-bg:#1E2025;--cc-btn-secondary-border-color:#2C2E35;--cc-btn-secondary-color:#F6F7F8;' +
-    '--cc-btn-secondary-hover-bg:#2C2E35;--cc-btn-secondary-hover-border-color:#3A3D45;--cc-btn-secondary-hover-color:#F6F7F8;' +
-    '--cc-separator-border-color:#2C2E35;--cc-cookie-category-block-bg:#0B0C0E;--cc-cookie-category-block-border:#2C2E35;' +
-    '--cc-cookie-category-block-hover-bg:#17181D;--cc-cookie-category-block-hover-border:#2C2E35;' +
-    '--cc-toggle-on-bg:#0f766e;--cc-toggle-off-bg:#4A4D55;--cc-toggle-on-knob-bg:#0B0C0E;--cc-toggle-off-knob-bg:#0B0C0E;' +
-    '--cc-toggle-readonly-bg:#2C2E35;--cc-toggle-readonly-knob-bg:#6C707A;' +
-    '--cc-section-category-border:#2C2E35;--cc-footer-bg:#0B0C0E;--cc-footer-color:#A4A8B0;--cc-footer-border-color:#2C2E35;' +
-    '--cc-overlay-bg:rgba(0,0,0,.65)}' +
-    '#cc-main *,#cc-main *::before,#cc-main *::after{border-radius:0!important}' +
-    '#cc-main .cm,#cc-main .pm{box-shadow:0 0 0 1px rgba(255,255,255,.12),0 24px 60px -20px rgba(0,0,0,.9)}' +
-    '.cc-reopen{position:fixed;right:12px;bottom:10px;z-index:40;background:none;border:0;padding:2px 4px;font:11px Inter,system-ui,sans-serif;color:#8a8f98;opacity:.7;cursor:pointer;text-decoration:underline}' +
-    '.cc-reopen:hover{opacity:1}';
+  var css = '.gc-bar{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:2147483000;box-sizing:border-box;' +
+    'width:calc(100% - 24px);max-width:560px;display:flex;align-items:center;gap:10px;padding:9px 10px 9px 14px;' +
+    'background:#111214;color:#d8dade;border:1px solid rgba(255,255,255,.14);border-radius:10px;' +
+    'box-shadow:0 8px 28px rgba(0,0,0,.45);font:13px/1.35 Inter,system-ui,-apple-system,Segoe UI,sans-serif}' +
+    '.gc-bar[hidden]{display:none}' +
+    '.gc-bar p{margin:0;flex:1}' +
+    '.gc-bar a{color:#fff;text-decoration:underline}' +
+    '.gc-bar button{font:inherit;cursor:pointer;border-radius:6px;padding:5px 11px;white-space:nowrap;line-height:1.2}' +
+    '.gc-bar .gc-ok{background:#0f766e;border:1px solid #0f766e;color:#FFFFFF;font-weight:600}' +
+    '.gc-bar .gc-no{background:transparent;border:1px solid rgba(255,255,255,.28);color:#d8dade}' +
+    '.gc-bar .gc-x{background:none;border:0;color:#9a9ea6;font-size:20px;line-height:1;padding:2px 6px}' +
+    '.gc-bar .gc-x:hover{color:#fff}' +
+    '@media(max-width:480px){.gc-bar{flex-wrap:wrap}.gc-bar p{flex-basis:100%;padding-right:22px}.gc-bar .gc-x{position:absolute;top:4px;right:4px}}' +
+    '.gc-reopen{background:none;border:0;padding:0;margin:0 0 0 10px;font:inherit;color:inherit;opacity:.65;cursor:pointer;text-decoration:underline}' +
+    '.gc-reopen:hover{opacity:1}' +
+    '.gc-reopen-float{position:fixed;left:12px;bottom:8px;z-index:40;font-size:11px;font-family:Inter,system-ui,sans-serif;color:#8a8f98}';
 
-  function startBanner() {
-    if (!window.CookieConsent) return;
-    window.CookieConsent.run({
-      mode: eu ? 'opt-in' : 'opt-out',
-      autoShow: eu,
-      revision: 1,
-      guiOptions: {
-        consentModal: { layout: 'box', position: 'bottom left' },
-        preferencesModal: { layout: 'box' }
-      },
-      categories: {
-        necessary: { enabled: true, readOnly: true },
-        analytics: { enabled: !eu }
-      },
-      onConsent: function () {
-        if (window.CookieConsent.acceptedCategory('analytics')) loadGTM();
-      },
-      onChange: function () {
-        if (window.CookieConsent.acceptedCategory('analytics')) {
-          loadGTM();
-        } else if (window.__gtmLoaded) {
-          // Trackers that already ran cannot be unloaded; a reload starts clean.
-          window.location.reload();
-        }
-      },
-      language: {
-        default: 'en',
-        translations: {
-          en: {
-            consentModal: {
-              title: 'Cookies on this site',
-              description: 'We use cookies and similar tools to measure the site and improve our marketing.',
-              acceptAllBtn: 'Accept all',
-              acceptNecessaryBtn: 'Reject all',
-              showPreferencesBtn: 'Choose'
-            },
-            preferencesModal: {
-              title: 'Cookie settings',
-              acceptAllBtn: 'Accept all',
-              acceptNecessaryBtn: 'Reject all',
-              savePreferencesBtn: 'Save choices',
-              closeIconLabel: 'Close',
-              sections: [
-                { title: 'Needed to run the site', description: 'Remembers your cookie choice. This always runs.', linkedCategory: 'necessary' },
-                { title: 'Analytics and marketing', description: 'Measure visits and clicks, and support our marketing.', linkedCategory: 'analytics' },
-                { title: 'More information', description: 'Analytics cookies are used only to count visits and clicks on this page. Choose Reject all to keep them off.' }
-              ]
-            }
-          }
-        }
-      }
-    });
-    var b = document.createElement('button');
-    b.className = 'cc-reopen';
-    b.type = 'button';
-    b.textContent = 'Cookie settings';
-    b.onclick = function () { window.CookieConsent.showPreferences(); };
-    document.body.appendChild(b);
+  var bar;
+  function build() {
+    bar = document.createElement('div');
+    bar.className = 'gc-bar';
+    bar.setAttribute('role', 'dialog');
+    bar.setAttribute('aria-label', 'Cookies');
+    bar.hidden = true;
+    bar.innerHTML = '<p>We use cookies to measure this site.' + (PRIVACY ? ' <a href="' + PRIVACY + '" target="_blank" rel="noopener">Privacy</a>' : '') + '</p>' +
+      '<button type="button" class="gc-no">Reject</button><button type="button" class="gc-ok">Accept</button>' +
+      '<button type="button" class="gc-x" aria-label="Close">&times;</button>';
+    document.body.appendChild(bar);
+    function decide(ok) {
+      store(ok);
+      bar.hidden = true;
+      if (ok) loadGTM();
+      else if (window.__gtmLoaded) window.location.reload();   // trackers that already ran cannot be unloaded
+    }
+    bar.querySelector('.gc-ok').onclick = function () { decide(true); };
+    bar.querySelector('.gc-no').onclick = function () { decide(false); };
+    bar.querySelector('.gc-x').onclick = function () { decide(false); };
   }
 
-  function loadBanner() {
+  function reopenLink() {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'gc-reopen';
+    b.textContent = 'Cookie settings';
+    b.onclick = function () { bar.hidden = false; };
+    var f = document.querySelector('footer');
+    if (f) {
+      var host = f.querySelector('.row') || f;
+      host.appendChild(b);
+    } else {
+      b.className += ' gc-reopen-float';
+      document.body.appendChild(b);
+    }
+  }
+
+  function start() {
     var st = document.createElement('style');
     st.textContent = css;
     document.head.appendChild(st);
-    var s = document.createElement('script');
-    s.src = CC_SRC;
-    s.onload = startBanner;
-    document.head.appendChild(s);
+    build();
+    reopenLink();
+    if (eu && choice === null) bar.hidden = false;
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', loadBanner);
-  } else {
-    loadBanner();
-  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 })();
