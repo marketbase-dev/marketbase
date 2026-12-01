@@ -296,6 +296,28 @@ def run(conn) -> tuple[int, list[str]]:
           raises("SELECT merge_lead(%s, %s, 'fixture')", (third, chosen)) is None
           and one("SELECT count(*) FROM lead_merge_queue WHERE value=%s", (urn3,)) == 0)
 
+    # ── a writer landing rows in a touched table mid-merge is not a loss (104) ─
+    urn_race = "ACoAA" + "MERGE" * 7 + "15"
+    race_keeper = lead("merge-fixture-race-keeper", urn_race)
+    race_dup = lead("merge-fixture-race-dup", urn_race)
+    cur.execute("INSERT INTO posts (post_urn, poster_lead_id) VALUES ('urn:li:activity:9100000000000000003', %s)",
+                (race_dup,))
+    posts_before = one("SELECT count(*) FROM posts")
+    cur.execute("""CREATE FUNCTION pg_temp.race_stranger() RETURNS trigger LANGUAGE plpgsql AS $f$
+                   BEGIN
+                     INSERT INTO posts (post_urn) VALUES ('urn:li:activity:9100000000000000004');
+                     RETURN NEW;
+                   END $f$""")
+    cur.execute("CREATE TRIGGER race_stranger AFTER UPDATE ON leads FOR EACH ROW "
+                "WHEN (NEW.merged_into IS NOT NULL AND OLD.merged_into IS NULL) "
+                "EXECUTE FUNCTION pg_temp.race_stranger()")
+    check("a stranger's row landing in posts during the merge does not roll it back",
+          raises("SELECT merge_lead(%s, %s, 'fixture')", (race_dup, race_keeper)) is None)
+    check("the stranger's row and the pair's own post both exist",
+          one("SELECT count(*) FROM posts") == posts_before + 1
+          and one("SELECT count(*) FROM posts WHERE poster_lead_id = %s", (race_keeper,)) == 1)
+    cur.execute("DROP TRIGGER race_stranger ON leads")
+
     # ── a keeper keyed on its URN-form URL takes the dup's vanity URL (081) ───
     urn4 = "ACoAA" + "MERGE" * 7 + "04"
     cur.execute("INSERT INTO leads (linkedin_url, name) VALUES (%s, 'Merge Fixture urn-keyed') RETURNING id",

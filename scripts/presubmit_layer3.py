@@ -76,7 +76,10 @@ Do NOT block on:
 - vendors and APIs the code calls: LinkedIn, Clay, Anthropic, OpenAI, Supabase, \
 Neon, Postgres, GitHub, Infisical, RapidAPI, Apollo, HubSpot, Salesforce, n8n, \
 Cloudflare, AWS. Naming an integration is not naming a client.
-- the consultancy's own name and its product names
+- the consultancy's own name (Impact 11, including as a `--client` or instance \
+name for its own database) and its product names
+- the communities the consultancy itself runs (NYC GTM, TLV GTM, Link GTM): \
+they are the owner's own, not clients
 - obviously synthetic placeholders: Acme, Foo, Northwind, Contoso, Example Corp, \
 <Client>, {client}
 - generic industry words, job titles, technology terms
@@ -88,7 +91,10 @@ literal denylist precisely because each is an ordinary word or too short to \
 match safely. Judge them in context -- flag the company, ignore the word:
 @@WATCHLIST@@
 
-Here is the change under review. Only judge ADDED lines (prefixed +).
+Here is the change under review. Only judge ADDED lines (prefixed +). Lines \
+prefixed - are being REMOVED: never block on them, even when they name \
+something sensitive (a cleanup that genericizes an example removes the \
+real name by design).
 
 @@DIFF@@
 
