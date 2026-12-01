@@ -32,6 +32,54 @@ sys.path.insert(0, str(Path(__file__).parent))
 from lib import normalize_linkedin_url, load_client_env, database_url, resolve_canonical_url  # noqa: E402
 
 import psycopg2
+import api_cache  # noqa: E402
+
+
+# Every Saleleads response is read-through/write-through cached in this
+# instance's enrichment_calls (global "never re-pay" rule). Set by run().
+_CACHE_CONN = None
+_CACHE_URL = None
+
+
+def _connect(url):
+    """psycopg2.connect with TCP keepalives, since the exec sweep holds a
+    connection idle for minutes while Saleleads backs off. Keepalives alone did
+    NOT stop the "server closed the connection unexpectedly" drops; those were
+    the 5-minute idle_in_transaction_session_timeout, fixed by committing
+    before the sweep in run()."""
+    return psycopg2.connect(url, keepalives=1, keepalives_idle=30,
+                            keepalives_interval=10, keepalives_count=5)
+
+
+def _cached_saleleads(endpoint: str, params: dict, fetch_fn, success_fn):
+    """Route a Saleleads CLI call through enrichment_calls when a cache conn is
+    set. Only responses passing `success_fn` are stored, so a failure or a
+    flaky empty page is retried on the next run instead of replayed."""
+    global _CACHE_CONN
+    if _CACHE_CONN is None:
+        return fetch_fn()
+    # Neon drops connections idle through slow Saleleads backoffs; reconnect
+    # once. Only the cache probe/write is retried, the fetch is not repeated.
+    if _CACHE_CONN.closed:
+        _CACHE_CONN = _connect(_CACHE_URL)
+    hit = None
+    try:
+        hit = api_cache.get(_CACHE_CONN, "saleleads", endpoint, params,
+                            max_age_days=api_cache.resolve_fresh_days(_CACHE_CONN, "saleleads", endpoint))
+    except (psycopg2.OperationalError, psycopg2.InterfaceError):
+        _CACHE_CONN = _connect(_CACHE_URL)
+        hit = api_cache.get(_CACHE_CONN, "saleleads", endpoint, params,
+                            max_age_days=api_cache.resolve_fresh_days(_CACHE_CONN, "saleleads", endpoint))
+    if hit is not None:
+        return hit
+    data = fetch_fn()
+    if success_fn(data):
+        try:
+            api_cache.put(_CACHE_CONN, "saleleads", endpoint, params, True, data)
+        except (psycopg2.OperationalError, psycopg2.InterfaceError):
+            _CACHE_CONN = _connect(_CACHE_URL)
+            api_cache.put(_CACHE_CONN, "saleleads", endpoint, params, True, data)
+    return data
 
 
 SALELEADS_CLI = Path.home() / ".claude/tools/saleleads/saleleads_cli.py"
@@ -96,13 +144,18 @@ def saleleads_company(slug_or_id: str, retries: int = 3, backoff: int = 15) -> d
     """Resolve a company via Saleleads. Tries id-as-int first, then as universal name.
     Retries on transient upstream 429s (`status 429: Request denied`) with backoff."""
     args = ["--id", slug_or_id] if slug_or_id.isdigit() else ["--name", slug_or_id]
+    def fetch():
+        out = subprocess.run(
+            ["python3", str(SALELEADS_CLI), "company-profile", *args],
+            capture_output=True, text=True, timeout=30,
+        )
+        return json.loads(out.stdout)
+
     for attempt in range(retries):
         try:
-            out = subprocess.run(
-                ["python3", str(SALELEADS_CLI), "company-profile", *args],
-                capture_output=True, text=True, timeout=30,
-            )
-            d = json.loads(out.stdout)
+            d = _cached_saleleads("cli:company-profile", {"arg": args[0], "value": slug_or_id},
+                                  fetch, lambda d: isinstance(d, dict) and bool(d.get("success"))
+                                  and bool(d.get("data")))
         except (subprocess.TimeoutExpired, json.JSONDecodeError):
             time.sleep(backoff * (attempt + 1))
             continue
@@ -247,14 +300,19 @@ def resolve_competitor(token: str) -> dict[str, Any] | None:
 
 def saleleads_list_people(keyword: str, company_id: str, max_pages: int = 3) -> list[dict]:
     """Returns list of people dicts (name, title, url, urn, public_id, location)."""
-    try:
+    def fetch():
         out = subprocess.run(
             ["python3", str(SALELEADS_CLI), "list-people",
              "--keyword", keyword, "--company-id", company_id,
              "--max-pages", str(max_pages)],
             capture_output=True, text=True, timeout=120,
         )
-        d = json.loads(out.stdout)
+        return json.loads(out.stdout)
+
+    try:
+        d = _cached_saleleads("cli:list-people",
+                              {"keyword": keyword, "company_id": str(company_id), "max_pages": max_pages},
+                              fetch, lambda d: isinstance(d, dict) and bool(d.get("people")))
         return d.get("people") or []
     except Exception:
         return []
@@ -505,8 +563,12 @@ def run(client: str, competitor: str, relationship: str, scope: str | None,
         exec_keywords: list[str] | None = None,
         title_regex: str | None = None,
         no_execs: bool = False) -> dict:
+    global _CACHE_CONN, _CACHE_URL
     load_client_env(client)
     url = database_url(client)
+    if _CACHE_CONN is None:
+        _CACHE_URL = url
+        _CACHE_CONN = _connect(url)
 
     print(f"\n=== {competitor} → {client} ===")
 
@@ -515,7 +577,7 @@ def run(client: str, competitor: str, relationship: str, scope: str | None,
     # transient 429s. Falls back to live resolution if not yet in the DB.
     c = None
     if exec_urls:
-        with psycopg2.connect(url) as conn:
+        with _connect(url) as conn:
             with conn.cursor() as cur:
                 c = lookup_existing_company(cur, competitor)
         if c:
@@ -556,7 +618,7 @@ def run(client: str, competitor: str, relationship: str, scope: str | None,
 
     source_label = f"{c['name']} ({relationship})"
 
-    with psycopg2.connect(url) as conn:
+    with _connect(url) as conn:
         with conn.cursor() as cur:
             company_uuid = upsert_company(cur, c, c["source"])
             newly_flagged = upsert_relationship(cur, company_uuid, relationship, scope, None)
@@ -590,6 +652,11 @@ def run(client: str, competitor: str, relationship: str, scope: str | None,
                 print(f"  ✓ upserted {n_ok} leads ({n_skipped} skipped)")
                 return {"status": "OK", "company_uuid": company_uuid, "exec_count": n_ok,
                         "skipped": n_skipped, "dropped_at_other_company": 0}
+
+            # Commit first: the sweep can take longer than the server's 5-minute
+            # idle_in_transaction_session_timeout, which otherwise kills the
+            # connection right before the exec writes.
+            conn.commit()
 
             # MODE B: keyword sweep via Saleleads.
             # For showcases, search the PARENT's employees but filter by product keyword.
