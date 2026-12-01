@@ -28,7 +28,13 @@ export default {
 
     const region = CONSENT_COUNTRIES.has(request.cf?.country) ? 'eu' : 'other';
     const out = new HTMLRewriter()
-      .on('html', { element: (el) => el.setAttribute('data-consent-region', region) })
+      .on('html', {
+        element: (el) => {
+          el.setAttribute('data-consent-region', region);
+          // Optional link to a privacy page, kept in the Worker's settings and not in this repository.
+          if (env.PRIVACY_URL) el.setAttribute('data-privacy-url', env.PRIVACY_URL);
+        },
+      })
       .transform(res);
     const headers = new Headers(out.headers);
     // The region varies per visitor, so shared caches must not reuse the page.
