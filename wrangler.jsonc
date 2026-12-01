@@ -1,12 +1,16 @@
 {
-  // Static-asset Worker. No server-side code: Cloudflare serves ./docs directly.
+  // Static-asset Worker. site/worker.js only marks EU visitors for the cookie banner and sends unknown
+  // pages to the home page; Cloudflare serves ./docs.
   // Config lives here rather than in dashboard settings so the deploy is
   // reproducible, reviewable, and portable.
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "marketbase-site",
+  "main": "site/worker.js",
   "compatibility_date": "2026-08-31",
   "assets": {
     "directory": "./docs",
+    "binding": "ASSETS",
+    "run_worker_first": true,
     "not_found_handling": "404-page"
   },
   // Required by `wrangler preview`, which Workers Builds runs for non-main branches.
