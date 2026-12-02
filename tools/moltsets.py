@@ -271,9 +271,11 @@ def lookup_batch(conn, urls: list[str], include_experience: bool = False, *, key
                  sleep=time.sleep) -> dict:
     """ONE /reverse_linkedin_lookup call for up to 100 URLs, stored per URL before it is returned.
 
-    Returns {"found": [...urls], "not_found": [...], "deferred": [...], "tokens_used": n, "tokens_remaining": n,
-    "retry_after": seconds | None}. `deferred` holds URLs the API did not answer (dropped for a fair-use limit or a
-    token shortfall, or an entry with an unknown status): they are not cached and are asked for again later."""
+    Returns {"found": [...urls], "not_found": [...], "rejected": [...], "deferred": [...], "tokens_used": n,
+    "tokens_remaining": n, "retry_after": seconds | None}. `rejected` holds URLs the API refuses as input
+    (`invalid_input`, "Invalid LinkedIn URL": a slug with non-ASCII letters or a leading hyphen, for one): its answer
+    about that string is final, so it is cached like a miss, with status 'invalid_input'. `deferred` holds URLs the API
+    did not answer (dropped for a fair-use limit or a token shortfall, or any other error): not cached, asked again later."""
     if not 1 <= len(urls) <= MAX_BATCH:
         raise ValueError(f"a batch holds 1 to {MAX_BATCH} URLs, got {len(urls)}")
     body = {"linkedin_urls": list(urls)}
@@ -286,7 +288,7 @@ def lookup_batch(conn, urls: list[str], include_experience: bool = False, *, key
     by_input = {e.get("input"): e for e in entries if isinstance(e, dict)}
     if len(by_input) != len(urls) and len(entries) == len(urls):          # inputs not echoed back: positional
         by_input = dict(zip(urls, entries))
-    found, miss, deferred, rows = [], [], [], []
+    found, miss, rejected, deferred, rows = [], [], [], [], []
     tokens_used = meta.get("tokens_used") or 0
     slim = {k: meta[k] for k in ("tokens_used", "tokens_remaining") if k in meta}
     n_ok = sum(1 for u in urls if (by_input.get(u) or {}).get("status") == "ok")
@@ -301,11 +303,15 @@ def lookup_batch(conn, urls: list[str], include_experience: bool = False, *, key
         elif st == "not_found":
             miss.append(u)
             rows.append((lookup_params(u, include_experience), {"status": "not_found", "results": {}, "metadata": slim}, 0))
+        elif ((e or {}).get("error") or {}).get("code") == "invalid_input":
+            rejected.append(u)
+            rows.append((lookup_params(u, include_experience),
+                         {"status": "invalid_input", "results": {}, "error": e["error"], "metadata": slim}, 0))
         else:
             deferred.append(u)
     if rows:
         _store(conn, rows)
-    return {"found": found, "not_found": miss, "deferred": deferred, "tokens_used": tokens_used,
+    return {"found": found, "not_found": miss, "rejected": rejected, "deferred": deferred, "tokens_used": tokens_used,
             "tokens_remaining": meta.get("tokens_remaining"), "retry_after": _retry_after({}, env)}
 
 
@@ -339,7 +345,7 @@ def enrich_linkedin(conn, urls: list[str], include_experience: bool = False, *, 
             ordered.append(u)
     have = cached_urls(conn, ordered, include_experience)
     todo = [u for u in ordered if u not in have]
-    stats = {"requested": len(ordered), "cached": len(have), "found": 0, "not_found": 0, "deferred": 0,
+    stats = {"requested": len(ordered), "cached": len(have), "found": 0, "not_found": 0, "rejected": 0, "deferred": 0,
              "tokens_spent": 0, "batches": 0, "stopped": "done", "balance": None}
     stalled = 0
     while todo:
@@ -378,11 +384,13 @@ def enrich_linkedin(conn, urls: list[str], include_experience: bool = False, *, 
         except InsufficientTokens:
             stats["stopped"] = "insufficient tokens"
             break
-        done = set(res["found"]) | set(res["not_found"])
-        todo = [u for u in todo if u not in done]
+        done = set(res["found"]) | set(res["not_found"]) | set(res["rejected"])
+        later = set(res["deferred"])                      # unanswered URLs go to the back, so they cannot hog the front
+        todo = [u for u in todo if u not in done and u not in later] + [u for u in todo if u in later]
         stats["batches"] += 1
         stats["found"] += len(res["found"])
         stats["not_found"] += len(res["not_found"])
+        stats["rejected"] += len(res["rejected"])
         stats["deferred"] += len(res["deferred"])
         stats["tokens_spent"] += res["tokens_used"]
         if not acct.unlimited and res["tokens_remaining"] is not None:

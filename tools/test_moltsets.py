@@ -53,7 +53,11 @@ class FakeApi:
         urls = payload["linkedin_urls"]
         entries, used = [], 0
         for u in urls:
-            if "hit" in u and (self.unlimited or self.balance - used > 0):
+            if "bad" in u:
+                entries.append({"input": u, "error": {"code": "invalid_input", "message": "Invalid LinkedIn URL"}})
+            elif "drop" in u:
+                entries.append({"input": u, "error": {"code": "insufficient_tokens", "message": "dropped"}})
+            elif "hit" in u and (self.unlimited or self.balance - used > 0):
                 used += 1
                 entries.append({"input": u, "data": self.record(u), "status": "ok"})
             else:
@@ -180,6 +184,24 @@ def test_lookup_batch_stores_every_answer_and_defers_the_unanswered():
         raise AssertionError("101 URLs must raise")
     except ValueError:
         pass
+
+
+def test_a_url_the_api_refuses_is_cached_once_and_a_dropped_one_goes_to_the_back():
+    api = FakeApi(balance=100)
+    conn = wire(api)
+    urls = [LI + "bad-slug", LI + "drop-1", LI + "hit-1", LI + "hit-2"]
+    res = M.lookup_batch(conn, urls)
+    assert res["rejected"] == [urls[0]] and res["deferred"] == [urls[1]] and res["found"] == urls[2:], res
+    by = {json.loads(r[2])["linkedin_url"]: json.loads(r[3]) for r in conn.rows}
+    assert by[urls[0]]["status"] == "invalid_input" and by[urls[0]]["error"]["code"] == "invalid_input"
+    assert urls[1] not in by                                              # a dropped URL is not cached: it is asked again later
+    # in a run the dropped URL no longer sits in front of the work, and 3 empty batches end the run instead of spinning
+    api2 = FakeApi(balance=100)
+    conn2 = wire(api2)
+    st = M.enrich_linkedin(conn2, [LI + "drop-1", LI + "hit-1", LI + "hit-2", LI + "bad-1"], log=lambda *_: None)
+    sizes = [len(b["linkedin_urls"]) for t, b in api2.calls if t == "reverse_linkedin_lookup"]
+    assert st["found"] == 2 and st["rejected"] == 1 and st["deferred"] >= 1 and st["remaining_urls"] == 1, st
+    assert "no progress" in st["stopped"] and sizes == [4, 1, 1, 1], (st, sizes)
 
 
 def test_enrich_stops_at_the_reserve_and_sizes_batches_from_the_balance():

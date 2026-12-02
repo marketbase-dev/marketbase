@@ -222,7 +222,7 @@ def last_run(cur, owner):
 
 def print_plan(progress: dict, acct, cap, prior) -> None:
     for t, p in progress.items():
-        print(f"tier {t}: done {p['done']} of {p['size']}  ({p['name']}; found {p['found']}, not found {p['not_found']}, "
+        print(f"tier {t}: done {p['done']} of {p['size']}  ({p['name']}; found {p['found']}, no profile {p['not_found']}, "
               f"cached to apply {p['cached_to_apply']}, to fetch {p['to_fetch']}, no vanity URL {p['no_vanity_url']})")
     todo = sum(p["to_fetch"] for p in progress.values())
     print(f"plan {acct.plan}: token balance {'unlimited' if acct.unlimited else acct.token_balance}; "

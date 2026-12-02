@@ -140,8 +140,8 @@ def read_leads_file(cur, path: str) -> list[dict]:
 
 
 def classify(conn, leads: list[dict], include_experience: bool = False) -> dict:
-    """Split targets into: done (a moltsets_person signal exists), missed (looked up, MoltSets holds no profile: nothing
-    more to do), cached (a found profile is cached, no signal yet: applied for free), todo (needs a call), no_url (no
+    """Split targets into: done (a moltsets_person signal exists), missed (looked up, MoltSets holds no profile, or
+    refused the URL as invalid input: nothing more to do), cached (a found profile is cached, no signal yet: applied for free), todo (needs a call), no_url (no
     vanity URL to look up). Order is kept."""
     cur = conn.cursor()
     ids = [l["lead_id"] for l in leads]
@@ -158,7 +158,7 @@ def classify(conn, leads: list[dict], include_experience: bool = False) -> dict:
             out["done"].append(l)
         elif not l["url"]:
             out["no_url"].append(l)
-        elif cached.get(l["url"]) == "not_found":
+        elif cached.get(l["url"]) in ("not_found", "invalid_input"):
             out["missed"].append(l)
         elif l["url"] in cached:
             out["cached"].append(l)
@@ -239,7 +239,8 @@ def apply_profile(cur, lead_id, rec: dict, stats: dict) -> None:
 def new_stats() -> dict:
     s = {k: 0 for k in ("applied", "signals_new", "leads_written", "companies_new", "companies_touched",
                         "company_without_linkedin_page", "email_attached", "email_already_on_lead",
-                        "email_held_by_another_lead", "no_business_email", "not_found", "skipped_merged_or_missing")}
+                        "email_held_by_another_lead", "no_business_email", "not_found", "rejected_url",
+                        "skipped_merged_or_missing")}
     for c in ("current_title", "headline", "bio", "current_company", "current_company_url", "city", "country"):
         s["filled_" + c] = 0
     return s
@@ -254,7 +255,7 @@ def apply_leads(conn, leads: list[dict], include_experience: bool, stats: dict) 
             stats["skipped_merged_or_missing"] += 1
             continue
         if resp.get("status") != "ok" or not resp.get("results"):
-            stats["not_found"] += 1
+            stats["not_found" if resp.get("status") == "not_found" else "rejected_url"] += 1
             continue
         apply_profile(cur, l["lead_id"], resp["results"], stats)
         stats["applied"] += 1
@@ -303,7 +304,9 @@ def run(conn, a, log=print, leads: list[dict] | None = None) -> dict:
     def on_batch(res):
         apply_leads(conn, [l for u in res["found"] for l in by_url[u]], a.include_experience, stats)
         stats["not_found"] += len(res["not_found"])
-        log(f"  batch: found {len(res['found'])}, not found {len(res['not_found'])}, deferred {len(res['deferred'])}, "
+        stats["rejected_url"] += len(res["rejected"])
+        log(f"  batch: found {len(res['found'])}, not found {len(res['not_found'])}, rejected URL {len(res['rejected'])}, "
+            f"deferred {len(res['deferred'])}, "
             f"tokens used {res['tokens_used']}, balance {res['tokens_remaining']}")
 
     fetch = moltsets.enrich_linkedin(conn, [l["url"] for l in cls["todo"]], a.include_experience,

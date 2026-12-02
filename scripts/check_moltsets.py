@@ -117,6 +117,7 @@ def main():
     token_only = one(cur, "INSERT INTO leads (linkedin_url, name) VALUES (%s, 'Token Only') RETURNING id", LI + "ACoAAtokenonlyfixture1234")
     cur.execute("INSERT INTO lead_identities (lead_id, kind, value, source) VALUES (%s, 'linkedin_url', %s, 'fixture')", (token_only, LI + "token-vanity"))
     other = lead("hit-other-holder", "Engineer")
+    refused = lead("bad-slug-refused", "Engineer")                      # the API refuses the URL itself
     cur.execute("INSERT INTO lead_identities (lead_id, kind, value, source) VALUES (%s, 'email', 'shared@acme.example', 'fixture')", (other,))
 
     for lid, tier, ms in ((strong, "strong", "1700000000000"), (medium, "medium", "1700000009000")):
@@ -168,20 +169,23 @@ def main():
                                         "industry": "Software", "website_url": "https://acme.example", "employee_count": 120,
                                         "employee_range": "51-200"}}
     M._http = api.http
-    leads2 = leads + [{"lead_id": other, "url": LI + "hit-other-holder", "tier": 5}]
+    leads2 = leads + [{"lead_id": other, "url": LI + "hit-other-holder", "tier": 5},
+                      {"lead_id": refused, "url": LI + "bad-slug-refused", "tier": 5}]
     cur.execute("UPDATE leads SET current_title = 'Kept Title' WHERE id = %s", (medium,))
     before = counts()
     rep = run(conn, tier=[1, 2, 3, 4, 5], leads=leads2, execute=True)
     f, ap = rep["fetch"], rep["apply"]
-    check("every lookup answered", f["found"] == 6 and f["not_found"] == 2 and f["tokens_spent"] == 6 and f["stopped"] == "done", f)
+    check("every lookup answered", f["found"] == 6 and f["not_found"] == 2 and f["rejected"] == 1 and f["tokens_spent"] == 6 and f["stopped"] == "done", f)
     sent = [u for t, b in api.calls if t == "reverse_linkedin_lookup" for u in b["linkedin_urls"]]
     check("a token-URL lead was looked up by its vanity URL, never the token", LI + "token-vanity" in sent and not any("ACoAA" in u for u in sent), sent)
     sigs = one(cur, "SELECT count(*) FROM signals WHERE enricher_name = 'moltsets_person'")
     check("one signal per found profile", sigs == 6 == ap["signals_new"], (sigs, ap))
     cur.execute("SELECT count(*) FROM enrichment_calls WHERE api = 'moltsets' AND endpoint = '/reverse_linkedin_lookup' AND success")
-    check("every answer cached, misses included", cur.fetchone()[0] == 8)
+    check("every answer cached, misses included", cur.fetchone()[0] == 9)
     cur.execute("SELECT cost FROM enrichment_calls WHERE api = 'moltsets' AND params->>'linkedin_url' = %s", (LI + "miss-net-fit",))
     check("a miss is cached at cost 0", cur.fetchone()[0] == 0)
+    cur.execute("SELECT response->>'status' FROM enrichment_calls WHERE api = 'moltsets' AND params->>'linkedin_url' = %s", (LI + "bad-slug-refused",))
+    check("a refused URL is cached as such, so it is not asked again", cur.fetchone() == ("invalid_input",))
     cur.execute("SELECT current_title, headline, bio, current_company, current_company_url, city, country FROM leads WHERE id = %s", (medium,))
     t = cur.fetchone()
     check("fill-only: an existing title is never overwritten", t[0] == "Kept Title", t)
@@ -200,7 +204,7 @@ def main():
     after_first = counts()
     rep2 = run(conn, tier=[1, 2, 3, 4, 5], leads=leads2, execute=True)
     check("rerun makes no lookup call", not [c for c in api.calls if c[0] != "get_account"], api.calls)
-    check("rerun adds nothing", counts() == after_first and rep2["already_enriched"] == 6 and rep2["looked_up_not_found"] == 2 and rep2["cached_to_apply"] == 0, (after_first, counts(), rep2))
+    check("rerun adds nothing", counts() == after_first and rep2["already_enriched"] == 6 and rep2["looked_up_not_found"] == 3 and rep2["cached_to_apply"] == 0, (after_first, counts(), rep2))
 
     # -- the profile changed: one new signal row, the old one kept; an unchanged one adds none
     c2 = real.cursor()
