@@ -8,6 +8,7 @@ scripts/check_moltsets.py.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -17,6 +18,7 @@ import moltsets_enrich_people as E  # noqa: E402
 import moltsets_queue as Q  # noqa: E402
 
 LI = "https://www.linkedin.com/in/"
+os.environ["MOLTSETS_API_KEY"] = "test-key-not-real"      # the fake HTTP never sees a real key
 
 
 def _real_network_is_off(url, body, headers):
