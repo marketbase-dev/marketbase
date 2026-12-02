@@ -1,7 +1,7 @@
 {
   "name": "marketbase",
   "displayName": "MarketBase",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "logo": "assets/logo.svg",
   "description": "Your entire GTM context, in one place. Bootstrap a MarketBase database, source and qualify leads with full provenance, and stage them into campaigns.",
   "author": {

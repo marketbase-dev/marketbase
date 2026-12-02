@@ -28,6 +28,7 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date
@@ -36,6 +37,7 @@ from pathlib import Path
 from psycopg.types.json import Jsonb
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import api_cache  # noqa: E402
 from lib import connect, normalize_linkedin_url, load_client_env, resolve_canonical_url, member_urn_token  # noqa: E402
 
 SOURCE_TYPE = "founder_network_export"
@@ -63,26 +65,55 @@ def fetch_active_operators(client: str) -> list[dict]:
         return [{"id": r[0], "name": r[1]} for r in cur.fetchall()]
 
 
-def unipile_paginate(base: str, key: str, account_id: str):
-    """Yield each relation record by paginating Unipile's /users/relations."""
+def unipile_get(url: str, key: str) -> dict | None:
+    """One GET against Unipile; None on a failure, so nothing wrong is ever cached. Rate limits and
+    server errors are waited out."""
+    for attempt in range(6):
+        try:
+            req = urllib.request.Request(url, headers={"X-API-KEY": key, "accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 500, 502, 503, 504) and attempt < 5:
+                time.sleep(20 * (attempt + 1))
+                continue
+            raise RuntimeError(f"Unipile answered {e.code} for /users/relations: {e.read()[:200].decode('utf8', 'replace')}")
+        except OSError as e:
+            if attempt < 5:
+                time.sleep(10 * (attempt + 1))
+                continue
+            raise RuntimeError(f"Unipile unreachable: {e}")
+    return None
+
+
+def unipile_paginate(base: str, key: str, account_id: str, cache_conn=None, from_cache: bool = False):
+    """Yield each relation record by paginating Unipile's /users/relations.
+
+    Every page is stored in enrichment_calls (api 'unipile') BEFORE it is read, so a later stage, or a
+    rerun after a parsing bug, can replay it. Pages are fetched fresh by default (a sync wants the
+    connections made since last time); from_cache=True reads a stored page when there is one and calls only for the rest."""
     cursor = None
-    fetched = 0
     while True:
         params = {"account_id": account_id, "limit": PAGE_SIZE}
         if cursor:
             params["cursor"] = cursor
         url = f"{base}/api/v1/users/relations?" + urllib.parse.urlencode(params)
-        req = urllib.request.Request(url, headers={"X-API-KEY": key})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            payload = json.loads(r.read())
+        if cache_conn is not None:
+            payload, _ = api_cache.cached_call(
+                cache_conn, "unipile", "/api/v1/users/relations", params,
+                lambda: unipile_get(url, key), use_cache=from_cache, cost=0)
+        else:
+            payload = unipile_get(url, key)
+        if payload is None:
+            raise RuntimeError("Unipile returned no page")
         items = payload.get("items") or []
-        fetched += len(items)
         for item in items:
             yield item
         cursor = payload.get("cursor")
         if not cursor or not items:
             return
-        time.sleep(0.2)  # gentle pacing
+        if not from_cache:
+            time.sleep(0.2)  # gentle pacing
 
 
 def _connection_linkedin_url(rel: dict) -> str | None:
@@ -97,15 +128,17 @@ def _connection_linkedin_url(rel: dict) -> str | None:
 
 
 def import_for_operator(client: str, op: dict, base: str, key: str,
-                        limit: int | None) -> dict:
+                        limit: int | None, from_cache: bool = False) -> dict:
     print(f"\n--- {op['name']} ({op['id']}) ---", flush=True)
     source_label = f"{op['name']} 1st-degree connections (Unipile sync)"
     inserted_leads = appended_sources = skipped_no_url = already_today = 0
     duplicate_pairs = []
 
-    with connect(client) as conn, conn.cursor() as cur:
+    # A second connection for the page cache: storing a page commits, and the lead writes
+    # below flush on their own schedule.
+    with connect(client) as conn, connect(client) as cache_conn, conn.cursor() as cur:
         since_flush = 0
-        for i, rel in enumerate(unipile_paginate(base, key, op["id"])):
+        for i, rel in enumerate(unipile_paginate(base, key, op["id"], cache_conn, from_cache)):
             if limit and i >= limit:
                 break
             li_url = _connection_linkedin_url(rel)
@@ -201,6 +234,8 @@ def main() -> int:
                     help="Client name; loads ~/.env.<Client>.")
     ap.add_argument("--operator-name",
                     help="Limit to one operator (matches display_name substring).")
+    ap.add_argument("--from-cache", action="store_true",
+                    help="Read pages stored by an earlier run and call Unipile only for pages not stored yet (resume / replay).")
     ap.add_argument("--limit", type=int,
                     help="Cap connections per operator (for testing).")
     args = ap.parse_args()
@@ -228,7 +263,7 @@ def main() -> int:
     t0 = time.time()
     for op in ops:
         try:
-            results.append(import_for_operator(args.client, op, base, key, args.limit))
+            results.append(import_for_operator(args.client, op, base, key, args.limit, args.from_cache))
         except Exception as e:
             print(f"  ✗ {op['name']}: {type(e).__name__}: {e}", flush=True)
             results.append({"operator": op["name"], "error": str(e)})
