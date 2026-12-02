@@ -21,6 +21,8 @@ import import_linkedin_archive as T  # noqa: E402
 LI = "https://www.linkedin.com/in/"
 OWNER = LI + "casey-northwind"
 DANA, PARKER, ROBIN, STRANGER = LI + "dana-acme", LI + "parker-acme", LI + "robin-acme", LI + "sam-nobody"
+QUINN, SPAMMER = LI + "quinn-invitee", LI + "spam-sender"      # an invitee who never wrote; a sender who is only in SPAM
+NAMES = {STRANGER: "Sam Nobody", QUINN: "Quinn Invitee", SPAMMER: "Spam Sender"}
 P1, P2, P3 = "7400000000000000001", "7400000000000000002", "7400000000000000003"
 C1 = "7400000000000000099"
 
@@ -42,7 +44,7 @@ def _csv(header, rows, preamble=None) -> str:
 
 def msg(conv, who, when, text, to=None, folder="INBOX", draft="No"):
     sender, other = who
-    return [conv, "", "A", sender, "B", to or other, when, "", text, folder, "", draft, "No"]
+    return [conv, "", NAMES.get(sender, "A"), sender, "B", to or other, when, "", text, folder, "", draft, "No"]
 
 
 def installment1_files() -> dict[str, str]:
@@ -66,12 +68,14 @@ def installment1_files() -> dict[str, str]:
         msg("c-sam", (OWNER, STRANGER), "2026-11-06 12:02:00 UTC", "who is this"),
         msg("c-group", (DANA, OWNER), "2026-11-07 12:00:00 UTC", "group hi", to=OWNER + "," + PARKER),
         msg("c-spam", (ROBIN, OWNER), "2026-11-08 12:00:00 UTC", "buy now", folder="SPAM"),
+        msg("c-spam2", (SPAMMER, OWNER), "2026-11-08 13:00:00 UTC", "win a prize", folder="SPAM"),
         msg("c-sponsor", ("", OWNER), "2026-11-09 12:00:00 UTC", "sponsored"),
     ]
     inv = [
         ["Casey", "Dana", "11/20/26, 4:30 PM", "Hi Dana, let us connect", "OUTGOING", OWNER, DANA],
         ["Parker", "Casey", "11/21/26, 9:05 AM", "", "INCOMING", PARKER, OWNER],
         ["Casey", "Sam", "11/22/26, 9:05 AM", "", "OUTGOING", OWNER, STRANGER],
+        ["Quinn Invitee", "Casey", "11/23/26, 9:05 AM", "", "INCOMING", QUINN, OWNER],
     ]
     return {
         "Connections.csv": _csv(["First Name", "Last Name", "URL", "Email Address", "Company", "Position", "Connected On"],

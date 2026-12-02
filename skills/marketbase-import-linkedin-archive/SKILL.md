@@ -51,7 +51,7 @@ Options: `--skip connections` (or any of `messages invitations posts comments re
 `--only` runs just those; `--operator "<name>"` picks the LinkedIn operator when there are several;
 `--create-operator "<name>"` adds an inactive one when the instance has none (a member who never connected
 Unipile); `--owner-url <profile URL>` names the member when the archive does not show it;
-`--include-recent` (below); `--supersede-previous` (below); `--json` also prints the counts as JSON.
+`--include-recent` (below); `--no-supersede` and `--no-create-leads` (below); `--json` also prints the counts as JSON.
 
 Always run the plan first and read it. `--plan` opens the database read-only, so it cannot write.
 
@@ -60,8 +60,8 @@ Always run the plan first and read it. `--plan` opens the database read-only, so
 | File | Written to | Notes |
 | --- | --- | --- |
 | `Connections.csv` | `leads` + `lead_sources` (`founder_network_export`, label `<operator> LinkedIn data export <archive date> ...`) | Uses the same upsert as `marketbase-upload-leads`: blanks are filled, nothing overwritten. `Connected On` and `Email Address` stay in `lead_sources.raw_data`. A lead whose latest export row has the same content is skipped, so a second archive adds only what changed. |
-| `messages.csv` | `lead_conversations` + `lead_messages` | 1:1 chats with someone already in `leads`, matched by profile URL. Nobody is created from a chat. Drafts, the SPAM folder, group chats and chats with no profile URL are counted, not imported. No `they:replied` tag is applied: it is history. |
-| `Invitations.csv` | `lead_touches` (`linkedin`, `invitation_sent` / `invitation_received`) | The note is kept in `subject` and `raw`. `Sent At` has minute precision and no zone; it is read as UTC. |
+| `messages.csv` | `lead_conversations` + `lead_messages` | 1:1 chats, matched by profile URL (or member id) to a lead; a person who is not a lead yet is made one first (below). Drafts, the SPAM folder, group chats and chats with no profile URL are counted, not imported. No `they:replied` tag is applied: it is history. |
+| `Invitations.csv` | `lead_touches` (`linkedin`, `invitation_sent` / `invitation_received`) | The note is kept in `subject` and `raw`. `Sent At` has minute precision and no zone; it is read as UTC. An invitee who is not a lead yet is made one first (below). |
 | `Shares.csv` | `posts` (`poster_lead_id` = the member) | Skips a post already stored (same post number, or same text on the same day). |
 | `Comments.csv`, `Reactions.csv` | `lead_touches` (outbound `comment` / `reaction`, on the post author's lead) | The same shape `sync_operator_linkedin.py made` writes. The author is read from `posts`; an engagement on a post that is not stored cannot be placed and is counted. |
 | `Company Follows`, `Endorsement_*`, `Positions`, `Skills`, `Rich_Media`, and similar | nothing | Listed as "read, not imported". No table fits them yet. |
@@ -69,8 +69,22 @@ Always run the plan first and read it. `--plan` opens the database read-only, so
 
 The run is recorded as one `assertions` row (`harvest` / `linkedin_archive`, an observation on the member's
 lead) whose evidence is an `enrichment_calls` row holding the run's counts. The database allows one active
-row per subject, namespace and key, so a later archive's row is refused unless you pass
-`--supersede-previous`; the run says so and carries on, and the counts are still in the evidence row.
+row per subject, namespace and key, so a later run **supersedes** the older row by default: it is stamped
+`removed_at`, `removed_by` and `removed_reason` (by id, rowcount asserted) and stays as history. The row is
+only a "last run" bookmark; the full counts are in each run's evidence row. `--no-supersede` refuses instead
+(the run says so and carries on).
+
+## People who are not leads yet
+
+By default (`--create-leads`; `--no-create-leads` leaves them out) everyone in a 1:1 chat that has something
+importable, and everyone in an invitation, who is not a lead is made one, through the same
+`upload_leads.ingest_row` the Connections file uses: matched by profile URL or member id first, so there is no
+duplicate; the name from the archive fills a blank only. Each gets a `lead_sources` row of type
+`founder_network_export` labelled `<operator> LinkedIn data export <date> (messages.csv | Invitations.csv)`.
+A sender who appears only in the SPAM folder or in drafts is not made a lead. The tool writes no in-touch tag:
+the DM rule (2+ messages from them or from the operator) is evaluated from the stored conversations by
+`marketbase-operator-in-touch`, so run it afterwards; an invitee who never wrote is a lead and not "in touch".
+Nothing is enriched here.
 
 ## If the instance also syncs through Unipile
 
@@ -82,8 +96,7 @@ import the newer ones anyway (an instance with no Unipile sync needs nothing: it
 
 ## What the tool will not do
 
-- Create leads from people who only messaged the member. It reports how many would meet the DM in-touch
-  rule (2+ messages from them or from the operator); `marketbase-operator-in-touch` adds those.
+- Tag anyone as in touch, or enrich anyone: those are `marketbase-operator-in-touch` and the enrichment skills.
 - Import group chats, or anything it cannot place on a lead already in the instance.
 - Write the archive anywhere. It is read in place, never extracted or copied.
 
