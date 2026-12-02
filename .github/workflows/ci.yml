@@ -116,6 +116,9 @@ jobs:
       - name: Cache reads leave no open transaction
         run: python3 tools/test_cache_read_releases_transaction.py
 
+      - name: LinkedIn archive importer parses archives
+        run: python3 tools/test_import_linkedin_archive.py
+
       - name: Install psycopg
         run: pip install --quiet "psycopg[binary]"
 
@@ -161,6 +164,12 @@ jobs:
         run: |
           export MARKETBASE_URL="postgresql://postgres:postgres@localhost:5432/postgres"
           python3 scripts/check_post_keys.py
+
+      # The LinkedIn archive importer, on synthetic archives, in one rolled-back transaction.
+      - name: LinkedIn archive importer behaves
+        run: |
+          export MARKETBASE_URL="postgresql://postgres:postgres@localhost:5432/postgres"
+          python3 scripts/check_import_linkedin_archive.py
 
       # 075: nothing deletes, foreign keys included. A new migration that
       # declares ON DELETE CASCADE / SET NULL fails here.

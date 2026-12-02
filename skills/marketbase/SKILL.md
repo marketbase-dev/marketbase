@@ -21,6 +21,7 @@ Read the skill for the requested operation:
 - Ingest a vendor or CSV: `skills/marketbase-source/SKILL.md`.
 - Qualify a cohort: `skills/marketbase-qualify/SKILL.md` (and `agents/qualifier.md` for large cohorts).
 - Stage qualified leads: `skills/marketbase-stage/SKILL.md`.
+- Import a LinkedIn data archive (connections, messages, invitations, own posts and engagement): `skills/marketbase-import-linkedin-archive/SKILL.md`.
 
 These skills describe workflows. Execute the documented workflow directly,
 keeping the same versioned verdicts, cache semantics, and durable batches. Stop
