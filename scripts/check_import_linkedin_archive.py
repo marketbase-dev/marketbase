@@ -8,7 +8,8 @@ Proves: --plan writes nothing and a --plan count matches what --execute then wri
 messages already stored by the Unipile sync are not doubled and the conversation's last_synced_at is left
 alone; invitations, posts, comments and reactions land where the sync tools put them; a later archive with
 the same Connections content adds no lead_sources row; the run record is one active harvest/linkedin_archive
-row, replaced only with --supersede-previous.
+row, superseded by default (kept as history) and refused with --no-supersede; people not yet in leads become leads
+(--create-leads) with a source row and no in-touch tag, and --no-create-leads leaves them out.
 
 Usage:
   python3 scripts/check_import_linkedin_archive.py                 # MARKETBASE_URL (CI)
@@ -67,7 +68,8 @@ class Args:
         self.execute = False
         self.skip, self.only = [], []
         self.operator = self.create_operator = self.owner_url = self.archive_date = None
-        self.supersede_previous = self.include_recent = False
+        self.supersede_previous = self.no_supersede = self.include_recent = False
+        self.create_leads = True
         self.client = "Northwind"
         self.__dict__.update(kw)
 
@@ -146,26 +148,47 @@ def main():
               s["connections"].get("rows without a profile URL (skipped)") == 1, str(s["connections"]))
         m = s["messages"]
         # Dana: 2 stored by Unipile (one matched on text and time within a second, one where Unipile kept only the
-        # start of a longer message), a reply sent twice in one second (both kept) = 2 new; Parker: 1; the draft is skipped.
-        check("plan: messages new", m.get("would add") == 3 and m.get("messages already stored (from Unipile)") == 2, str(m))
+        # start of a longer message), a reply sent twice in one second (both kept) = 2 new; Parker: 1; Sam (not a lead yet,
+        # made one): 3; the draft is skipped.
+        check("plan: messages new", m.get("would add") == 6 and m.get("messages already stored (from Unipile)") == 2, str(m))
         check("plan: newer than Unipile's last sync is left for it", m.get("messages newer than the last Unipile sync (left for it)") == 1, str(m))
-        check("plan: skips", m.get("drafts (skipped)") == 1 and m.get("SPAM folder messages (skipped)") == 1 and
+        check("plan: skips", m.get("drafts (skipped)") == 1 and m.get("SPAM folder messages (skipped)") == 2 and
               m.get("group conversations (skipped)") == 1, str(m))
-        check("plan: stranger not created", m.get("people not in leads who meet the DM in-touch rule (not created)") == 1, str(m))
-        check("plan: invitations", s["invitations"].get("would add") == 2 and
-              s["invitations"].get("invitations with people not in leads (not imported)") == 1, str(s["invitations"]))
+        check("plan: the stranger would become a lead, in touch by the DM rule",
+              m.get("leads created (messages.csv)") == 1 and
+              m.get("people created as leads who meet the DM in-touch rule (2+ messages from them or from the member)") == 1, str(m))
+        check("plan: a SPAM-only sender is no lead",
+              m.get("  of them with nothing importable (drafts, SPAM only): no lead made") == 1 and
+              m.get("1:1 conversations with people not in leads") == 2, str(m))
+        check("plan: invitations", s["invitations"].get("would add") == 4 and
+              s["invitations"].get("invitations with people not in leads") == 1 and
+              s["invitations"].get("leads created (Invitations.csv)") == 1, str(s["invitations"]))
         check("plan: read-not-imported listed", set(p1["read_not_imported"]) == {"company follows.csv", "skills.csv"})
         check("plan: unknown listed", p1["unknown_files"] == ["verifications.csv"], str(p1["unknown_files"]))
 
         # -- 2. execute installment 1: the counts the plan gave
         e1 = run(conn, z1, execute=True)
         after1 = counts()
-        check("execute: leads added (Parker, Robin)", after1["leads"] - before["leads"] == 2, str(after1))
+        check("execute: leads added (Parker, Robin, Sam, Quinn)", after1["leads"] - before["leads"] == 4, str(after1))
         check("execute: one source row each for the new people, none for Dana",
-              after1["lead_sources"] - before["lead_sources"] == 2, str(after1))
-        check("execute: messages", after1["lead_messages"] - before["lead_messages"] == 3, str(after1))
-        check("execute: new conversation for Parker", after1["lead_conversations"] - before["lead_conversations"] == 1)
-        check("execute: invitations", after1["lead_touches"] - before["lead_touches"] == 2, str(after1))
+              after1["lead_sources"] - before["lead_sources"] == 4, str(after1))
+        check("execute: messages", after1["lead_messages"] - before["lead_messages"] == 6, str(after1))
+        check("execute: new conversations for Parker and Sam", after1["lead_conversations"] - before["lead_conversations"] == 2)
+        check("execute: invitations", after1["lead_touches"] - before["lead_touches"] == 4, str(after1))
+        sam = one(cur, "SELECT id FROM leads WHERE linkedin_url = %s", FX.STRANGER)
+        quinn = one(cur, "SELECT id FROM leads WHERE linkedin_url = %s", FX.QUINN)
+        check("created lead: name from the archive", one(cur, "SELECT name FROM leads WHERE id = %s", sam) == "Sam Nobody")
+        check("created lead: one source row naming the archive and the file", one(cur, """SELECT count(*) FROM lead_sources
+              WHERE lead_id = %s AND source_type = 'founder_network_export' AND source_label LIKE '%%LinkedIn data export 2026-12-02 (messages.csv)'""", sam) == 1 and
+              one(cur, """SELECT count(*) FROM lead_sources WHERE lead_id = %s AND source_label LIKE '%%(Invitations.csv)'""", quinn) == 1 and
+              one(cur, "SELECT count(*) FROM lead_sources WHERE lead_id = %s", sam) == 1)
+        check("created lead: the chat's messages are on them", one(cur, """SELECT count(*) FROM lead_messages m JOIN lead_conversations c
+              ON c.id = m.conversation_id WHERE c.lead_id = %s""", sam) == 3)
+        check("created lead: an invitee who never wrote has a touch and no conversation",
+              one(cur, "SELECT count(*) FROM lead_touches WHERE lead_id = %s AND disposition = 'invitation_received'", quinn) == 1 and
+              one(cur, "SELECT count(*) FROM lead_conversations WHERE lead_id = %s", quinn) == 0)
+        check("a SPAM-only sender was not made a lead", one(cur, "SELECT count(*) FROM leads WHERE linkedin_url = %s", FX.SPAMMER) == 0)
+        check("no in-touch tag written by the import", one(cur, "SELECT count(*) FROM lead_tags WHERE tag LIKE 'operator:%%'") == 0)
         check("execute: plan equals execute", e1["stages"]["messages"].get("added") == m.get("would add") and
               e1["stages"]["connections"].get("added") == p1["stages"]["connections"].get("would add"))
         check("Dana's chat: Unipile's sync marker untouched",
@@ -213,25 +236,40 @@ def main():
               one(cur, """SELECT count(*) FROM lead_touches WHERE lead_id = %s AND source LIKE 'linkedin_archive:%%_made'
                           AND direction = 'outbound'""", dana) == 2)
         check("inst2: unknown file reported", "ad_targeting.csv" in e2["unknown_files"])
-        check("inst2: second run record refused, said so, active row unchanged",
-              one(cur, "SELECT count(*) FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive'") == 1 and
-              any("active row exists" in n for n in e2["notes"]), str(e2["notes"]))
+        check("inst2: the second run record superseded the first by default: one active, the older ones kept as history",
+              one(cur, "SELECT count(*) FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive'") == 3 and
+              one(cur, """SELECT count(*) FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive'
+                          AND removed_at IS NULL""") == 1 and
+              one(cur, """SELECT count(*) FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive'
+                          AND removed_at IS NOT NULL AND removed_by = %s AND removed_reason LIKE 'superseded by %%'
+                          AND value::jsonb ? 'counts'""", T.ASSERTED_BY) == 2 and e2.get("harvest_assertion"), str(e2["notes"]))
         mid = counts()
         run(conn, z2, execute=True)
         check("inst2 rerun adds nothing", counts() == mid, f"{mid} -> {counts()}")
 
-        # -- 5. --supersede-previous, on a posts-only archive in a directory, with the member named by --owner-url
+        # -- 5. a posts-only archive in a directory, with the member named by --owner-url: superseded by default
         d3 = td / "extracted3"
         FX.write_dir(d3, {"Shares.csv": FX._csv(["Date", "ShareLink", "ShareCommentary"], [
             ["2026-11-20 10:00:00", "https://www.linkedin.com/feed/update/urn:li:activity:7400000000000000777", "Later post"]])})
-        e3 = run(conn, d3, execute=True, owner_url=FX.OWNER, archive_date="2026-12-04", supersede_previous=True)
+        e3 = run(conn, d3, execute=True, owner_url=FX.OWNER, archive_date="2026-12-04")
         check("supersede: posts-only archive from a directory", e3["stages"]["posts"].get("added") == 1, str(e3["stages"]))
         check("supersede: one active row, two in history",
               one(cur, "SELECT count(*) FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive' AND removed_at IS NULL") == 1 and
-              one(cur, "SELECT count(*) FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive'") == 2)
-        check("supersede: the old row says by what",
+              one(cur, "SELECT count(*) FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive'") == 4)
+        check("supersede: every old row says by what, and the active one is the newest",
               one(cur, """SELECT count(*) FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive'
-                          AND removed_at IS NOT NULL AND removed_reason LIKE 'superseded by %%'""") == 1)
+                          AND removed_at IS NOT NULL AND removed_reason LIKE 'superseded by %%'""") == 3 and
+              str(one(cur, "SELECT id FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive' AND removed_at IS NULL")) == e3["harvest_assertion"])
+        # --no-supersede refuses instead, says so, and leaves the active row alone
+        d4 = td / "extracted4"
+        FX.write_dir(d4, {"Shares.csv": FX._csv(["Date", "ShareLink", "ShareCommentary"], [
+            ["2026-11-21 10:00:00", "https://www.linkedin.com/feed/update/urn:li:activity:7400000000000000778", "Another post"]])})
+        e4n = run(conn, d4, execute=True, owner_url=FX.OWNER, archive_date="2026-12-05", no_supersede=True)
+        check("no-supersede: refused, said so, active row unchanged",
+              e4n["stages"]["posts"].get("added") == 1 and not e4n.get("harvest_assertion") and
+              one(cur, "SELECT count(*) FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive'") == 4 and
+              str(one(cur, "SELECT id FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive' AND removed_at IS NULL")) == e3["harvest_assertion"] and
+              any("--no-supersede" in n for n in e4n["notes"]), str(e4n["notes"]))
 
         # -- 6. the member is not their own connection, and has no operator yet
         cur.execute("DELETE FROM lead_touches"); cur.execute("DELETE FROM lead_messages"); cur.execute("DELETE FROM lead_conversations")
@@ -244,8 +282,20 @@ def main():
         e4 = run(conn, z1, execute=True, create_operator="Casey Northwind", skip=["connections"])
         check("create-operator: inactive operator", one(cur, """SELECT count(*) FROM outbound_operators
                                                                 WHERE is_active = false AND unipile_account_id LIKE 'linkedin_archive:%%'""") == 1)
-        check("create-operator: messages imported with no Unipile chat", one(cur, "SELECT count(*) FROM lead_messages") == 6 and
-              one(cur, "SELECT count(*) FROM lead_conversations WHERE provider_chat_id LIKE 'linkedin_archive:%%'") == 2, str(e4["stages"]["messages"]))
+        check("create-operator: messages imported with no Unipile chat", one(cur, "SELECT count(*) FROM lead_messages") == 9 and
+              one(cur, "SELECT count(*) FROM lead_conversations WHERE provider_chat_id LIKE 'linkedin_archive:%%'") == 3, str(e4["stages"]["messages"]))
+
+    # -- 7. --no-create-leads: nobody is made a lead, the people already in leads are imported as before
+    with tempfile.TemporaryDirectory() as td2:
+        z = Path(td2) / "Basic_LinkedInDataExport_12-02-2026.zip.zip"
+        FX.write_zip(z, FX.installment1_files())
+        cur.execute("SAVEPOINT nocreate")
+        before = counts()
+        o = run(conn, z, execute=True, create_leads=False, skip=["connections"])
+        check("no-create-leads: no lead or source row added", counts()["leads"] == before["leads"] and
+              counts()["lead_sources"] == before["lead_sources"] and
+              not any(k.startswith("leads created") for st in o["stages"].values() for k in st), str(o["stages"]))
+        cur.execute("ROLLBACK TO SAVEPOINT nocreate")
 
     real.rollback()
     real.close()
