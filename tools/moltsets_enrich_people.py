@@ -296,10 +296,12 @@ def run(conn, a, log=print, leads: list[dict] | None = None) -> dict:
     stats = new_stats()
     apply_leads(conn, cls["cached"], a.include_experience, stats)
     log(f"  applied {len(cls['cached'])} cached lookups at 0 tokens")
-    by_url = {l["url"]: l for l in cls["todo"]}
+    by_url: dict[str, list] = {}
+    for l in cls["todo"]:
+        by_url.setdefault(l["url"], []).append(l)                # two live leads can share one URL: both get the profile
 
     def on_batch(res):
-        apply_leads(conn, [by_url[u] for u in res["found"]], a.include_experience, stats)
+        apply_leads(conn, [l for u in res["found"] for l in by_url[u]], a.include_experience, stats)
         stats["not_found"] += len(res["not_found"])
         log(f"  batch: found {len(res['found'])}, not found {len(res['not_found'])}, deferred {len(res['deferred'])}, "
             f"tokens used {res['tokens_used']}, balance {res['tokens_remaining']}")
