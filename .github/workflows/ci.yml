@@ -122,6 +122,9 @@ jobs:
       - name: MoltSets client, queue and title test
         run: python3 tools/test_moltsets.py
 
+      - name: Unipile paging, cache and secret lookup
+        run: python3 tools/test_unipile_paging.py
+
       - name: Install psycopg
         run: pip install --quiet "psycopg[binary]"
 

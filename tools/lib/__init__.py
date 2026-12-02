@@ -237,6 +237,31 @@ def lead_ids_for_linkedin_urls(cur, urls):
     return out
 
 
+def _find_secret_tools() -> Path | None:
+    """The folder holding `secret_store.py` and `db_identity.py`, the optional modules that resolve a
+    scoped secret and prove which database a connection reached.
+
+    Looked for, in order: $MARKETBASE_SECRETS_DIR, the folder two levels above the toolkit (the layout
+    inside a plugin install), then ~/.claude/tools. A checkout of this repo under /opt/... has them in
+    none of the first two, so every tool died with `No module named 'secret_store'` until the third was
+    added (2026-12-02). None when nobody has them: connect() then reads MARKETBASE_DB_CONNSTRING or
+    MARKETBASE_URL from the environment."""
+    for d in (os.environ.get("MARKETBASE_SECRETS_DIR"),
+              Path(__file__).resolve().parent.parent.parent,
+              Path.home() / ".claude" / "tools"):
+        if d and (Path(d) / "secret_store.py").is_file():
+            return Path(d)
+    return None
+
+
+def _use_secret_tools() -> bool:
+    """Put the secret tools folder on sys.path; True when there is one."""
+    d = _find_secret_tools()
+    if d and str(d) not in sys.path:
+        sys.path.append(str(d))
+    return d is not None
+
+
 def env_path(client: str) -> Path:
     """~/.env.<ClientName> — per-client secrets file."""
     return Path.home() / f".env.{client}"
@@ -262,7 +287,7 @@ def load_client_env(client: str) -> dict[str, str]:
     # LAST, so existing env-file precedence is unchanged and this is additive:
     # secrets already migrated out of ~/.env resolve here instead.
     try:
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+        _use_secret_tools()
         from secret_store import hydrate
         for k in hydrate(client):
             env.setdefault(k, os.environ[k])
@@ -325,7 +350,7 @@ def discover_instances() -> list[str]:
     parallel tracks sharing one machine, and globbing would push MarketBase
     migrations straight into live gtmdb client databases.
     """
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+    _use_secret_tools()
     from secret_store import scoped_secret
     try:
         scopes = json.loads(INFISICAL_MAP.read_text()).get("scopes") or {}
@@ -347,9 +372,11 @@ def database_url(client: str) -> str:
     Neither failure said anything; both wrote to the wrong database.
     """
     load_client_env(client)   # keeps every other secret resolving as before
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
-    from secret_store import scoped_secret
-    url = scoped_secret(DB_KEY, client)
+    if _use_secret_tools():
+        from secret_store import scoped_secret
+        url = scoped_secret(DB_KEY, client)
+    else:                                   # no secret store: a plain environment variable
+        url = os.environ.get(DB_KEY) or os.environ.get("MARKETBASE_URL")
     if url:
         return url
     sys.exit(
@@ -374,13 +401,13 @@ def connect(client: str, *, _skip_identity: bool = False):
     conn = psycopg.connect(database_url(client), autocommit=False)
     if _skip_identity:
         return conn
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
-    from db_identity import assert_identity
-    try:
-        assert_identity(conn, client, "marketbase")
-    except Exception:
-        conn.close()
-        raise
+    if _use_secret_tools():
+        from db_identity import assert_identity
+        try:
+            assert_identity(conn, client, "marketbase")
+        except Exception:
+            conn.close()
+            raise
     # Stamp WHO is touching this database, for the audit trail that
     # schema/050_lead_tag_removal_audit.sql writes on every tag removal.
     # Derived from the entry-point script so attribution costs callers nothing:
