@@ -119,6 +119,9 @@ jobs:
       - name: LinkedIn archive importer parses archives
         run: python3 tools/test_import_linkedin_archive.py
 
+      - name: MoltSets client, queue and title test
+        run: python3 tools/test_moltsets.py
+
       - name: Install psycopg
         run: pip install --quiet "psycopg[binary]"
 
@@ -170,6 +173,12 @@ jobs:
         run: |
           export MARKETBASE_URL="postgresql://postgres:postgres@localhost:5432/postgres"
           python3 scripts/check_import_linkedin_archive.py
+
+      # The MoltSets enrichment (108): tiers, cache-first fetch, fill-only apply, run record, on a fake API, rolled back.
+      - name: MoltSets enrichment behaves
+        run: |
+          export MARKETBASE_URL="postgresql://postgres:postgres@localhost:5432/postgres"
+          python3 scripts/check_moltsets.py
 
       # 075: nothing deletes, foreign keys included. A new migration that
       # declares ON DELETE CASCADE / SET NULL fails here.
