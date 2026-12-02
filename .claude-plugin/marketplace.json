@@ -10,7 +10,7 @@
       "name": "marketbase",
       "source": "./",
       "description": "Your entire GTM context, in one place.",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "license": "BUSL-1.1",
       "homepage": "https://marketbase.dev",
       "keywords": [

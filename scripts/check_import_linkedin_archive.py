@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""Exercise tools/import_linkedin_archive.py against a database that already has every migration applied,
+on SYNTHETIC archives (tools/test_import_linkedin_archive.py builds them). Everything runs inside ONE
+transaction that is always rolled back: the tool's own commits are swallowed by a wrapper, so the rerun
+checks still see the first run's rows and nothing survives.
+
+Proves: --plan writes nothing and a --plan count matches what --execute then writes; a rerun adds nothing;
+messages already stored by the Unipile sync are not doubled and the conversation's last_synced_at is left
+alone; invitations, posts, comments and reactions land where the sync tools put them; a later archive with
+the same Connections content adds no lead_sources row; the run record is one active harvest/linkedin_archive
+row, replaced only with --supersede-previous.
+
+Usage:
+  python3 scripts/check_import_linkedin_archive.py                 # MARKETBASE_URL (CI)
+  python3 scripts/check_import_linkedin_archive.py --url postgresql://...
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import import_linkedin_archive as T  # noqa: E402
+import test_import_linkedin_archive as FX  # noqa: E402
+
+FAILS: list[str] = []
+TOTAL = 0
+
+
+def check(name, cond, detail=""):
+    global TOTAL
+    TOTAL += 1
+    if not cond:
+        FAILS.append(f"{name} {detail}".strip())
+
+
+class NoCommit:
+    """The tool commits as it goes; this keeps everything in the one transaction the check rolls back."""
+
+    def __init__(self, conn):
+        self._c = conn
+        self.read_only = False
+
+    def cursor(self, *a, **k):
+        return self._c.cursor(*a, **k)
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+    def __getattr__(self, n):
+        return getattr(self._c, n)
+
+
+class Args:
+    def __init__(self, **kw):
+        self.execute = False
+        self.skip, self.only = [], []
+        self.operator = self.create_operator = self.owner_url = self.archive_date = None
+        self.supersede_previous = self.include_recent = False
+        self.client = "Northwind"
+        self.__dict__.update(kw)
+
+
+def run(conn, path, **kw):
+    with contextlib.redirect_stdout(io.StringIO()):
+        return T.run_archive(conn, Path(path), Args(**kw), {})
+
+
+def one(cur, sql, *p):
+    cur.execute(sql, p)
+    return cur.fetchone()[0]
+
+
+def ts(s):
+    return datetime.strptime(s, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--url")
+    a = ap.parse_args()
+    url = a.url or os.environ.get("MARKETBASE_URL") or sys.exit("No database. Pass --url or set MARKETBASE_URL.")
+    import psycopg
+    real = psycopg.connect(url, autocommit=False)
+    conn = NoCommit(real)
+    cur = real.cursor()
+
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        z1 = td / "Basic_LinkedInDataExport_12-02-2026.zip.zip"
+        z2 = td / "Complete_LinkedInDataExport_12-03-2026.zip"
+        FX.write_zip(z1, FX.installment1_files())
+        FX.write_zip(z2, FX.installment2_files())
+
+        # -- the instance before: the member, one lead who is already in, an operator, Unipile's traces
+        owner = one(cur, "INSERT INTO leads (linkedin_url, name) VALUES (%s, 'Casey Northwind') RETURNING id", FX.OWNER)
+        dana = one(cur, "INSERT INTO leads (linkedin_url, name) VALUES (%s, 'Dana Acme') RETURNING id", FX.DANA)
+        cur.execute("""INSERT INTO lead_sources (lead_id, source_type, source_label, source_date, raw_data)
+                       VALUES (%s, 'founder_network_export', 'Casey LinkedIn data export 2026-12-02 (earlier run)', '2026-12-02', %s::jsonb)""",
+                    (dana, json.dumps({"Company": "Acme Corp", "Position": "VP Sales", "Connected On": "02 Dec 2026",
+                                       "Email Address": "dana@acme.example", "First Name": "Dana", "Last Name": "Acme"})))
+        op = one(cur, """INSERT INTO outbound_operators (display_name, channel, channel_identifier, unipile_account_id)
+                         VALUES ('Casey Northwind', 'linkedin', 'ACoAAfixturefixturefixture', 'acct-1') RETURNING id""")
+        synced = ts("2026-12-01 00:00:00")
+        conv = one(cur, """INSERT INTO lead_conversations (operator_id, lead_id, channel, provider_chat_id, last_synced_at, message_count)
+                           VALUES (%s, %s, 'linkedin', 'unipile-chat-1', %s, 2) RETURNING id""", op, dana, synced)
+        cur.execute("""INSERT INTO lead_messages (conversation_id, provider_message_id, direction, sent_at, body)
+                       VALUES (%s, '2-unipilemsg1', 'inbound', %s, 'Hi Casey,   quick question'),
+                              (%s, '2-unipilemsg2', 'inbound', %s, 'Thanks for the update on the northwind proposal')""",
+                    (conv, ts("2026-11-01 10:00:01"), conv, ts("2026-11-02 09:00:02")))
+        cur.execute("""INSERT INTO posts (post_urn, post_url, poster_lead_id, posted_at, post_text, post_type)
+                       VALUES (%s, %s, %s, %s, 'A post already stored', 'original'),
+                              (%s, %s, %s, %s, 'Dana wrote this post about Acme', 'original')""",
+                    (f"urn:li:activity:{FX.P2}", f"https://www.linkedin.com/feed/update/urn:li:activity:{FX.P2}", owner, ts("2026-11-11 14:00:30"),
+                     f"urn:li:activity:{FX.P3}", f"https://www.linkedin.com/feed/update/urn:li:activity:{FX.P3}", dana, ts("2026-11-12 09:00:00")))
+        cur.execute("""INSERT INTO lead_touches (lead_id, touched_at, rep, rep_role, kind, direction, disposition, source, external_id, raw)
+                       VALUES (%s, %s, 'Casey Northwind', 'operator', 'linkedin', 'outbound', 'comment',
+                               'unipile:linkedin_comment_made', '7400000000000000100', %s::jsonb)""",
+                    (dana, ts("2026-11-14 08:00:10"), json.dumps({"post": FX.P3})))
+
+        def counts():
+            return {t: one(cur, f"SELECT count(*) FROM {t}") for t in
+                    ("leads", "lead_sources", "lead_conversations", "lead_messages", "lead_touches", "posts", "assertions", "enrichment_calls")}
+
+        # -- 1. a plan writes nothing, and says what an execute will do
+        before = counts()
+        conn.read_only = True
+        p1 = run(conn, z1)
+        conn.read_only = False
+        check("plan wrote nothing", counts() == before, f"{before} -> {counts()}")
+        s = p1["stages"]
+        check("plan: installment", p1["installment"].startswith("1"), p1["installment"])
+        check("plan: connections", s["connections"].get("new people") == 2 and
+              s["connections"].get("already imported (same content), nothing to add") == 1 and
+              s["connections"].get("rows without a profile URL (skipped)") == 1, str(s["connections"]))
+        m = s["messages"]
+        # Dana: 2 stored by Unipile (one matched on text and time within a second, one where Unipile kept only the
+        # start of a longer message), a reply sent twice in one second (both kept) = 2 new; Parker: 1; the draft is skipped.
+        check("plan: messages new", m.get("would add") == 3 and m.get("messages already stored (from Unipile)") == 2, str(m))
+        check("plan: newer than Unipile's last sync is left for it", m.get("messages newer than the last Unipile sync (left for it)") == 1, str(m))
+        check("plan: skips", m.get("drafts (skipped)") == 1 and m.get("SPAM folder messages (skipped)") == 1 and
+              m.get("group conversations (skipped)") == 1, str(m))
+        check("plan: stranger not created", m.get("people not in leads who meet the DM in-touch rule (not created)") == 1, str(m))
+        check("plan: invitations", s["invitations"].get("would add") == 2 and
+              s["invitations"].get("invitations with people not in leads (not imported)") == 1, str(s["invitations"]))
+        check("plan: read-not-imported listed", set(p1["read_not_imported"]) == {"company follows.csv", "skills.csv"})
+        check("plan: unknown listed", p1["unknown_files"] == ["verifications.csv"], str(p1["unknown_files"]))
+
+        # -- 2. execute installment 1: the counts the plan gave
+        e1 = run(conn, z1, execute=True)
+        after1 = counts()
+        check("execute: leads added (Parker, Robin)", after1["leads"] - before["leads"] == 2, str(after1))
+        check("execute: one source row each for the new people, none for Dana",
+              after1["lead_sources"] - before["lead_sources"] == 2, str(after1))
+        check("execute: messages", after1["lead_messages"] - before["lead_messages"] == 3, str(after1))
+        check("execute: new conversation for Parker", after1["lead_conversations"] - before["lead_conversations"] == 1)
+        check("execute: invitations", after1["lead_touches"] - before["lead_touches"] == 2, str(after1))
+        check("execute: plan equals execute", e1["stages"]["messages"].get("added") == m.get("would add") and
+              e1["stages"]["connections"].get("added") == p1["stages"]["connections"].get("would add"))
+        check("Dana's chat: Unipile's sync marker untouched",
+              one(cur, "SELECT last_synced_at FROM lead_conversations WHERE id = %s", conv) == synced)
+        check("Dana's chat: count from the messages", one(cur, "SELECT message_count FROM lead_conversations WHERE id = %s", conv) == 4)
+        check("Dana's chat: still Unipile's chat id", one(cur, "SELECT provider_chat_id FROM lead_conversations WHERE id = %s", conv) == "unipile-chat-1")
+        check("inbound/outbound by the owner's URL", one(cur, """SELECT count(*) FROM lead_messages WHERE conversation_id = %s
+                                                                 AND direction = 'outbound'""", conv) == 2)
+        check("connection raw_data keeps Connected On and email",
+              one(cur, """SELECT count(*) FROM lead_sources WHERE raw_data ? 'Connected On' AND raw_data ? 'Email Address'
+                          AND source_label LIKE '%%LinkedIn data export 2026-12-02%%'""") >= 2)
+        check("invitation note kept", one(cur, """SELECT count(*) FROM lead_touches WHERE disposition = 'invitation_sent'
+                                                  AND raw->>'note' = 'Hi Dana, let us connect'""") == 1)
+        check("no they:replied side effects", one(cur, "SELECT count(*) FROM lead_tags WHERE tag = 'they:replied'") == 0)
+        active = one(cur, "SELECT count(*) FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive' AND removed_at IS NULL")
+        check("run recorded once, active", active == 1 and e1.get("harvest_assertion"), str(e1.get("harvest_assertion")))
+        check("evidence row is counts only", one(cur, "SELECT count(*) FROM enrichment_calls WHERE api = 'linkedin_archive' AND response::text NOT LIKE '%%Hi Casey%%'") == 1)
+
+        # -- 3. a rerun adds nothing
+        mid = counts()
+        e1b = run(conn, z1, execute=True)
+        check("rerun adds nothing", counts() == mid, f"{mid} -> {counts()}")
+        check("rerun counts", all(v.get("added") == 0 for v in e1b["stages"].values()), str(e1b["stages"]))
+
+        # -- 3b. --include-recent brings in what the Unipile sync would otherwise fetch
+        e1c = run(conn, z1, execute=True, include_recent=True)
+        check("include-recent: the one newer message", e1c["stages"]["messages"].get("added") == 1, str(e1c["stages"]["messages"]))
+        check("include-recent: marker still untouched", one(cur, "SELECT last_synced_at FROM lead_conversations WHERE id = %s", conv) == synced)
+
+        # -- 4. installment 2: activity files; Connections again, later date, same content
+        e2 = run(conn, z2, execute=True)
+        s2 = e2["stages"]
+        check("inst2: detected", e2["installment"].startswith("2"))
+        check("inst2: connections already imported, no new source rows",
+              s2["connections"].get("added") == 0 and s2["connections"].get("already imported (same content), nothing to add") == 3, str(s2["connections"]))
+        check("inst2: messages and invitations unchanged", s2["messages"].get("added") == 0 and s2["invitations"].get("added") == 0, str(s2))
+        check("inst2: posts", s2["posts"].get("added") == 1 and s2["posts"].get("shares already stored") == 1 and
+              s2["posts"].get("shares with no post link or time (skipped)") == 1, str(s2["posts"]))
+        check("inst2: post is the member's", one(cur, """SELECT count(*) FROM posts WHERE poster_lead_id = %s AND post_urn = %s""",
+                                                owner, f"urn:li:share:{FX.P1}") == 1)
+        check("inst2: comments", s2["comments"].get("added") == 1 and s2["comments"].get("comments already stored (from Unipile)") == 1 and
+              any("not stored" in k for k in s2["comments"]), str(s2["comments"]))
+        check("inst2: reactions", s2["reactions"].get("added") == 1 and any("not stored" in k for k in s2["reactions"]), str(s2["reactions"]))
+        check("inst2: engagement lands on the post author's lead",
+              one(cur, """SELECT count(*) FROM lead_touches WHERE lead_id = %s AND source LIKE 'linkedin_archive:%%_made'
+                          AND direction = 'outbound'""", dana) == 2)
+        check("inst2: unknown file reported", "ad_targeting.csv" in e2["unknown_files"])
+        check("inst2: second run record refused, said so, active row unchanged",
+              one(cur, "SELECT count(*) FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive'") == 1 and
+              any("active row exists" in n for n in e2["notes"]), str(e2["notes"]))
+        mid = counts()
+        run(conn, z2, execute=True)
+        check("inst2 rerun adds nothing", counts() == mid, f"{mid} -> {counts()}")
+
+        # -- 5. --supersede-previous, on a posts-only archive in a directory, with the member named by --owner-url
+        d3 = td / "extracted3"
+        FX.write_dir(d3, {"Shares.csv": FX._csv(["Date", "ShareLink", "ShareCommentary"], [
+            ["2026-11-20 10:00:00", "https://www.linkedin.com/feed/update/urn:li:activity:7400000000000000777", "Later post"]])})
+        e3 = run(conn, d3, execute=True, owner_url=FX.OWNER, archive_date="2026-12-04", supersede_previous=True)
+        check("supersede: posts-only archive from a directory", e3["stages"]["posts"].get("added") == 1, str(e3["stages"]))
+        check("supersede: one active row, two in history",
+              one(cur, "SELECT count(*) FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive' AND removed_at IS NULL") == 1 and
+              one(cur, "SELECT count(*) FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive'") == 2)
+        check("supersede: the old row says by what",
+              one(cur, """SELECT count(*) FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive'
+                          AND removed_at IS NOT NULL AND removed_reason LIKE 'superseded by %%'""") == 1)
+
+        # -- 6. the member is not their own connection, and has no operator yet
+        cur.execute("DELETE FROM lead_touches"); cur.execute("DELETE FROM lead_messages"); cur.execute("DELETE FROM lead_conversations")
+        cur.execute("DELETE FROM outbound_operators")
+        try:
+            run(conn, z1, execute=False)
+            check("no operator is refused", False)
+        except SystemExit as e:
+            check("no operator is refused, with the way out", "--create-operator" in str(e), str(e))
+        e4 = run(conn, z1, execute=True, create_operator="Casey Northwind", skip=["connections"])
+        check("create-operator: inactive operator", one(cur, """SELECT count(*) FROM outbound_operators
+                                                                WHERE is_active = false AND unipile_account_id LIKE 'linkedin_archive:%%'""") == 1)
+        check("create-operator: messages imported with no Unipile chat", one(cur, "SELECT count(*) FROM lead_messages") == 6 and
+              one(cur, "SELECT count(*) FROM lead_conversations WHERE provider_chat_id LIKE 'linkedin_archive:%%'") == 2, str(e4["stages"]["messages"]))
+
+    real.rollback()
+    real.close()
+    if FAILS:
+        print(f"FAIL ({len(FAILS)} of {TOTAL})")
+        for f in FAILS:
+            print("  -", f)
+        return 1
+    print(f"import_linkedin_archive: {TOTAL} checks passed (rolled back)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
