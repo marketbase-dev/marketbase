@@ -29,7 +29,9 @@ Tools (all in `tools/`):
 - **A used-up window is waited out, not failed.** The run sleeps until the reset time the API names and continues.
 - **Every answer is stored before it is read.** One `enrichment_calls` row per profile URL (api `moltsets`, endpoint
   `/reverse_linkedin_lookup`), written in one transaction per batch. A miss is stored as a successful lookup, so it is
-  not asked for again inside its policy window (30 days, schema 108). Nothing is written to a file.
+  not asked for again inside its policy window (30 days, schema 108). A URL the API refuses as `invalid_input` (seen
+  with non-ASCII and leading-hyphen slugs) is stored the same way, with that status. A URL it does not answer (dropped for a
+  limit) is not stored and goes to the back of the run. Nothing is written to a file.
 - **Search is not part of the queue.** `/search_people` is cached but never called by the queue; the free plan's search
   allowance is small and not renewed (`moltsets.py account` shows what is left).
 
