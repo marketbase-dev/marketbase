@@ -96,6 +96,113 @@ def read_xlsx(path: Path, sheet: str | None = None):
         yield {h: r[i] for i, h in enumerate(headers) if h is not None}
 
 
+# ── Row ingest (shared with import_linkedin_archive.py) ──────────────────────
+def detect_columns(header: list[str]) -> dict:
+    """Map each logical field to the header name this file uses for it (or None)."""
+    return {
+        "url":     pick_col(header, URL_COL_CANDIDATES),
+        "name":    pick_col(header, NAME_COL_CANDIDATES),
+        "first":   pick_col(header, FIRST_NAME_COLS),
+        "last":    pick_col(header, LAST_NAME_COLS),
+        "headline": pick_col(header, HEADLINE_COLS),
+        "title":   pick_col(header, TITLE_COLS),
+        "company": pick_col(header, COMPANY_COLS),
+        "company_url": pick_col(header, COMPANY_URL_COLS),
+        "city":    pick_col(header, CITY_COLS),
+        "country": pick_col(header, COUNTRY_COLS),
+        "location": pick_col(header, LOCATION_COLS),
+        "persona": pick_col(header, PERSONA_COLS),
+    }
+
+
+def ingest_row(cur, row: dict, cols: dict, source_type: str, source_label: str, src_date,
+               *, raw: dict | None = None, qualifier: tuple[str, str] | None = None):
+    """UPSERT one row into `leads` (fill blanks only), append its `lead_sources` row, and
+    optionally its `lead_qualifications` row. `raw` replaces the row as the raw_data
+    payload (a caller that renamed a column to fit `cols` keeps the file's own headers).
+    Returns None when the row has no usable LinkedIn URL, else (lead_id, inserted, qualified)."""
+    url_col, name_col = cols["url"], cols["name"]
+    fn_col, ln_col = cols["first"], cols["last"]
+    url = normalize_linkedin_url(row.get(url_col))
+    if not url:
+        return None
+    # Resolve to the canonical person row (by member URN / vanity
+    # slug) so a vanity-vs-URN URL difference updates the existing
+    # lead instead of creating a duplicate.
+    url = resolve_canonical_url(cur, url, urn_hint=linkedin_handle(url))  # a handle, not a URN: resolve_canonical_url keeps only an AC token out of it
+
+    def val(col):
+        return (row.get(col) or "").strip() or None if col else None
+
+    # Compose identity fields from the row
+    full_name = (row.get(name_col) if name_col else None) or \
+                " ".join(filter(None, [row.get(fn_col) if fn_col else None,
+                                       row.get(ln_col) if ln_col else None]))
+    identity = {
+        "linkedin_url":        url,
+        "linkedin_urn":        member_urn_token(url),
+        "name":                (full_name or "").strip() or None,
+        "headline":            val(cols["headline"]),
+        "current_title":       val(cols["title"]),
+        "current_company":     val(cols["company"]),
+        "current_company_url": val(cols["company_url"]),
+        "city":                val(cols["city"]),
+        "country":             val(cols["country"]),
+    }
+    # If we have Location but no city/country, store in city
+    if not identity["city"] and cols["location"]:
+        identity["city"] = val(cols["location"])
+
+    # UPSERT lead — only fill blanks on conflict
+    cur.execute("""
+        INSERT INTO leads (linkedin_url, linkedin_urn, name, headline,
+                           current_title, current_company, current_company_url,
+                           city, country)
+        VALUES (%(linkedin_url)s, %(linkedin_urn)s, %(name)s, %(headline)s,
+                %(current_title)s, %(current_company)s, %(current_company_url)s,
+                %(city)s, %(country)s)
+        ON CONFLICT (linkedin_url) DO UPDATE SET
+            name                = COALESCE(leads.name,                EXCLUDED.name),
+            headline            = COALESCE(leads.headline,            EXCLUDED.headline),
+            current_title       = COALESCE(leads.current_title,       EXCLUDED.current_title),
+            current_company     = COALESCE(leads.current_company,     EXCLUDED.current_company),
+            current_company_url = COALESCE(leads.current_company_url, EXCLUDED.current_company_url),
+            city                = COALESCE(leads.city,                EXCLUDED.city),
+            country             = COALESCE(leads.country,             EXCLUDED.country),
+            linkedin_urn        = COALESCE(leads.linkedin_urn,        EXCLUDED.linkedin_urn),
+            updated_at          = now()
+        RETURNING id, (xmax = 0) AS inserted
+    """, identity)
+    lead_id, was_inserted = cur.fetchone()
+
+    # Always insert a lead_sources row (append-only)
+    payload = raw if raw is not None else row
+    cur.execute("""
+        INSERT INTO lead_sources
+          (lead_id, source_type, source_label, source_date, raw_data)
+        VALUES (%s, %s, %s, %s, %s::jsonb)
+    """, (lead_id, source_type, source_label, src_date,
+          json.dumps({k: (v.isoformat() if isinstance(v, (date, datetime)) else v)
+                      for k, v in payload.items()}, default=str)))
+
+    # Optional: capture pre-existing persona classification
+    qualified = False
+    if qualifier and cols["persona"]:
+        persona = (row.get(cols["persona"]) or "").strip()
+        if persona:
+            cur.execute("""
+                INSERT INTO lead_qualifications
+                  (lead_id, qualifier_name, qualifier_version,
+                   qualified, persona, reason, full_result)
+                VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
+            """, (lead_id, qualifier[0], qualifier[1],
+                  True, persona, "imported_qualification",
+                  json.dumps({"source_persona": persona,
+                              "imported_from": source_label})))
+            qualified = True
+    return lead_id, was_inserted, qualified
+
+
 # ── Main ─────────────────────────────────────────────────────────────────────
 def main():
     ap = argparse.ArgumentParser(prog="marketbase-upload-leads")
@@ -129,110 +236,26 @@ def main():
     reader = read_csv(src_path) if args.csv else read_xlsx(src_path, args.sheet)
 
     src_date = datetime.fromisoformat(args.source_date).date() if "-" in args.source_date else None
+    qualifier = (args.qualifier_name, args.qualifier_version) if args.with_existing_qualification else None
 
     inserted = updated = sources_added = quals_added = skipped = 0
-    seen_urls = set()
 
     with connect(args.client) as conn:
         with conn.cursor() as cur:
             for row in reader:
-                # First-row column detection
-                header = list(row.keys())
-                url_col      = pick_col(header, URL_COL_CANDIDATES)
-                name_col     = pick_col(header, NAME_COL_CANDIDATES)
-                fn_col       = pick_col(header, FIRST_NAME_COLS)
-                ln_col       = pick_col(header, LAST_NAME_COLS)
-                hl_col       = pick_col(header, HEADLINE_COLS)
-                title_col    = pick_col(header, TITLE_COLS)
-                company_col  = pick_col(header, COMPANY_COLS)
-                cu_col       = pick_col(header, COMPANY_URL_COLS)
-                city_col     = pick_col(header, CITY_COLS)
-                country_col  = pick_col(header, COUNTRY_COLS)
-                loc_col      = pick_col(header, LOCATION_COLS)
-                persona_col  = pick_col(header, PERSONA_COLS)
-                if not url_col:
-                    sys.exit(f"No LinkedIn URL column found. Headers: {header}")
-
-                # process this row
-                url = normalize_linkedin_url(row.get(url_col))
-                if not url:
+                # Column detection runs on every row's own keys
+                cols = detect_columns(list(row.keys()))
+                if not cols["url"]:
+                    sys.exit(f"No LinkedIn URL column found. Headers: {list(row.keys())}")
+                res = ingest_row(cur, row, cols, args.source_type, args.source_label, src_date,
+                                 qualifier=qualifier)
+                if res is None:
                     skipped += 1; continue
-                # Resolve to the canonical person row (by member URN / vanity
-                # slug) so a vanity-vs-URN URL difference updates the existing
-                # lead instead of creating a duplicate.
-                url = resolve_canonical_url(cur, url, urn_hint=linkedin_handle(url))  # a handle, not a URN: resolve_canonical_url keeps only an AC token out of it
-                if url in seen_urls:
-                    # de-dup within file
-                    pass
-                seen_urls.add(url)
-
-                # Compose identity fields from the row
-                full_name = (row.get(name_col) if name_col else None) or \
-                            " ".join(filter(None, [row.get(fn_col) if fn_col else None,
-                                                   row.get(ln_col) if ln_col else None]))
-                identity = {
-                    "linkedin_url":        url,
-                    "linkedin_urn":        member_urn_token(url),
-                    "name":                (full_name or "").strip() or None,
-                    "headline":            (row.get(hl_col) or "").strip() or None,
-                    "current_title":       (row.get(title_col) or "").strip() or None,
-                    "current_company":     (row.get(company_col) or "").strip() or None,
-                    "current_company_url": (row.get(cu_col) or "").strip() or None,
-                    "city":                (row.get(city_col) or "").strip() or None,
-                    "country":             (row.get(country_col) or "").strip() or None,
-                }
-                # If we have Location but no city/country, store in city
-                if not identity["city"] and loc_col:
-                    identity["city"] = (row.get(loc_col) or "").strip() or None
-
-                # UPSERT lead — only fill blanks on conflict
-                cur.execute("""
-                    INSERT INTO leads (linkedin_url, linkedin_urn, name, headline,
-                                       current_title, current_company, current_company_url,
-                                       city, country)
-                    VALUES (%(linkedin_url)s, %(linkedin_urn)s, %(name)s, %(headline)s,
-                            %(current_title)s, %(current_company)s, %(current_company_url)s,
-                            %(city)s, %(country)s)
-                    ON CONFLICT (linkedin_url) DO UPDATE SET
-                        name                = COALESCE(leads.name,                EXCLUDED.name),
-                        headline            = COALESCE(leads.headline,            EXCLUDED.headline),
-                        current_title       = COALESCE(leads.current_title,       EXCLUDED.current_title),
-                        current_company     = COALESCE(leads.current_company,     EXCLUDED.current_company),
-                        current_company_url = COALESCE(leads.current_company_url, EXCLUDED.current_company_url),
-                        city                = COALESCE(leads.city,                EXCLUDED.city),
-                        country             = COALESCE(leads.country,             EXCLUDED.country),
-                        linkedin_urn        = COALESCE(leads.linkedin_urn,        EXCLUDED.linkedin_urn),
-                        updated_at          = now()
-                    RETURNING id, (xmax = 0) AS inserted
-                """, identity)
-                lead_id, was_inserted = cur.fetchone()
+                _lead_id, was_inserted, qualified = res
                 if was_inserted: inserted += 1
                 else: updated += 1
-
-                # Always insert a lead_sources row (append-only)
-                cur.execute("""
-                    INSERT INTO lead_sources
-                      (lead_id, source_type, source_label, source_date, raw_data)
-                    VALUES (%s, %s, %s, %s, %s::jsonb)
-                """, (lead_id, args.source_type, args.source_label, src_date,
-                      json.dumps({k: (v.isoformat() if isinstance(v, (date, datetime)) else v)
-                                  for k, v in row.items()}, default=str)))
                 sources_added += 1
-
-                # Optional: capture pre-existing persona classification
-                if args.with_existing_qualification and persona_col:
-                    persona = (row.get(persona_col) or "").strip()
-                    if persona:
-                        cur.execute("""
-                            INSERT INTO lead_qualifications
-                              (lead_id, qualifier_name, qualifier_version,
-                               qualified, persona, reason, full_result)
-                            VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
-                        """, (lead_id, args.qualifier_name, args.qualifier_version,
-                              True, persona, "imported_qualification",
-                              json.dumps({"source_persona": persona,
-                                          "imported_from": args.source_label})))
-                        quals_added += 1
+                quals_added += qualified
 
         conn.commit()
 
