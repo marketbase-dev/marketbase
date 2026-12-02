@@ -125,6 +125,9 @@ jobs:
       - name: Install psycopg
         run: pip install --quiet "psycopg[binary]"
 
+      - name: Unipile paging, cache and secret lookup
+        run: python3 tools/test_unipile_paging.py
+
       - name: Migrations apply cleanly
         run: |
           export MARKETBASE_URL="postgresql://postgres:postgres@localhost:5432/postgres"
