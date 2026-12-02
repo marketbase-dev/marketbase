@@ -119,6 +119,28 @@ Fresh LinkedIn `/enrich-lead` gives `linkedin_url`, `public_id` and an `ACoAA`
 then write. If a profile will not resolve to a canonical URL, **drop it and
 count it** — do not store the pointer and hope.
 
+## When two leads are merged automatically
+
+**Automatic only on a hard identity:** the two leads share a verified member URN (`linkedin_urn`), which includes
+a vanity URL that resolves to a URN one of them already carries. `lead_identities` is unique on kind and value,
+so a second lead's claim on it is recorded by `lead_identity_claim()` as a `lead_identity_conflicts` row; that
+row is the pair in `lead_merge_queue`, and `merge_lead()` accepts no other pair ("share no linkedin_urn identity").
+
+**Never automatic on a name, company or title.** Those matches go to `lead_possible_matches` (open, proven or
+rejected) for a person to decide; they never reach the queue.
+
+**Today.** Importers (`import_founder_connections.py`, `import_linkedin_archive.py`) never merge: they resolve to
+the canonical row first and, on a collision, file the claim (`duplicate pairs queued for merge_leads.py` counts
+them). `merge_leads.py --auto [--client X | --all]` merges the whole queue with no digest, keeper = the lead with
+the most relationship history, then the oldest; it HOLDS a pair that would replace the keeper's URN-form URL
+with a vanity handle that disagrees with the keeper's `public_id`. To merge a pair the queue does not hold, file
+the URN on the other lead with `lead_identity_claim()` on evidence you can name; never edit `merged_into`.
+
+**Reversible, but no undo command exists yet.** Nothing is deleted: the dup keeps its row with `merged_into` set,
+moved rows carry `merged_from_*`, and every merge writes the touched rows to `merge_snapshot_rows` (named in
+`lead_merges.snapshot_ref`). To undo one, restore that snapshot's `row_data` by id in one transaction, clear
+`merged_into`, and stamp the `lead_merges` row, with rowcounts asserted.
+
 ## Trust the enriched field, not the search snippet
 
 Search endpoints return a `job_title`, `company`, and location alongside each

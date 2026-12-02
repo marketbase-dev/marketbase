@@ -9,10 +9,11 @@ directory, works out which files are present, and imports what has a home:
   Connections.csv  -> leads + lead_sources (source_type founder_network_export). Reuses upload_leads.ingest_row.
                       Connected On and Email Address stay in lead_sources.raw_data.
   messages.csv     -> lead_conversations / lead_messages, 1:1 chats with someone already in `leads`
-                      (matched by profile URL). Nobody is created from a chat. Drafts, the SPAM folder, group
-                      chats and chats with no profile URL are counted, not imported.
+                      (matched by profile URL). A person who is not a lead yet becomes one (--create-leads, the default;
+                      see below). Drafts, the SPAM folder, group chats and chats with no profile URL are counted,
+                      not imported.
   Invitations.csv  -> lead_touches (kind linkedin, disposition invitation_sent | invitation_received,
-                      the invitation note in subject and raw).
+                      the invitation note in subject and raw). Same for a person who is not a lead yet.
   Shares.csv       -> posts (poster_lead_id = the member), skipping posts already stored.
   Comments.csv,
   Reactions.csv    -> lead_touches, the same shape sync_operator_linkedin.py `made` writes (outbound, comment |
@@ -32,8 +33,17 @@ the moment for an engagement). Nothing printed contains message text, names or p
 
 The run is recorded as one `assertions` row, namespace 'harvest', key 'linkedin_archive' (an observation on the
 member's lead, evidence = an enrichment_calls row of the run's counts). uq_assertions_active allows one active
-row per subject, namespace and key, so a later archive's row is refused unless --supersede-previous is given;
-the run says so and carries on.
+row per subject, namespace and key, so the older row is superseded by default (stamped removed_at, removed_by,
+removed_reason by id, rowcount asserted, content kept as history): the row is only a "last run" bookmark and the full
+counts stay in its evidence row. --no-supersede refuses instead; the run says so and carries on.
+
+People who are not leads yet (--create-leads, default on; --no-create-leads leaves them out). Everyone in a 1:1 chat
+with something importable, and everyone in an invitation, is made a lead through upload_leads.ingest_row (match by
+profile URL or member id first, so no duplicate; names fill blanks only), with a lead_sources row of type
+founder_network_export whose label names the archive date and file (messages.csv | Invitations.csv). This tool
+writes no in-touch tag: the DM rule (2+ messages from them or from the member) is evaluated from the stored
+conversations by the operator's in-touch job, so an invitee who never wrote is a lead and not "in touch".
+Enrichment is not done here.
 
 LinkedIn's 2026-12-20 change removes company, position and email from Connections.csv. Import it before then.
 """
@@ -80,11 +90,11 @@ NOT_IMPORTED = {
 H_CONN = {"first": ("firstname",), "last": ("lastname",), "url": ("url", "profileurl", "linkedinurl"),
           "email": ("emailaddress", "email"), "company": ("company",), "position": ("position", "title"),
           "on": ("connectedon",)}
-H_MSG = {"conv": ("conversationid",), "from_url": ("senderprofileurl",), "to_urls": ("recipientprofileurls",),
+H_MSG = {"conv": ("conversationid",), "from_name": ("from",), "from_url": ("senderprofileurl",), "to_urls": ("recipientprofileurls",),
          "date": ("date",), "subject": ("subject",), "content": ("content",), "folder": ("folder",),
          "attach": ("attachments",), "draft": ("ismessagedraft",), "conv_draft": ("isconversationdraft",),
          "title": ("conversationtitle",)}
-H_INV = {"sent": ("sentat",), "message": ("message",), "dir": ("direction",),
+H_INV = {"from_name": ("from",), "to_name": ("to",), "sent": ("sentat",), "message": ("message",), "dir": ("direction",),
          "inviter": ("inviterprofileurl",), "invitee": ("inviteeprofileurl",)}
 H_SHARE = {"date": ("date",), "link": ("sharelink", "link", "url"), "text": ("sharecommentary", "commentary", "text"),
            "shared": ("sharedurl",), "media": ("mediaurl",), "vis": ("visibility",)}
@@ -425,6 +435,31 @@ def detect_owner(msg_rows, mcols, inv_rows, icols) -> str | None:
     return None
 
 
+def create_person(cur, ctx, url, name, file, raw_extra, ids, shared, T, what):
+    """Make `url` a lead (the person is not in leads yet), the way the Connections stage does: through
+    upload_leads.ingest_row, which resolves the canonical row first (member id or vanity name), fills blanks
+    only and appends the lead_sources row (type founder_network_export, label naming the archive and the file).
+    A plan only notes the person, so the stages after it match them as pending. Returns True when `url` now
+    resolves to a lead (or would). Counts into T[what]."""
+    if not ctx["on"]:
+        return False
+    if not ctx["execute"]:
+        shared.setdefault("pending", set()).add(url)
+        ids[url] = ("pending", url)
+        T[f"leads created ({what})"] += 1
+        return True
+    label = f"{ctx['label_name']} LinkedIn data export {ctx['adate'].isoformat()} ({file})"
+    raw = dict(raw_extra, _archive={"date": ctx["adate"].isoformat(), "tool": TOOL, "file": file,
+                                    "reason": "person in the archive who was not in leads"})
+    res = upload_leads.ingest_row(cur, {"Name": name or "", "LinkedIn URL": url}, ctx["ucols"], SOURCE_TYPE, label,
+                                  ctx["adate"], raw=raw)
+    if res is None:
+        raise RuntimeError("a person with a usable URL was refused by ingest_row")
+    ids[url] = res[0]
+    T[f"leads created ({what})" if res[1] else f"matched an existing lead when written ({what})"] += 1
+    return True
+
+
 # -- stages --------------------------------------------------------------------------------------------
 
 def stage_connections(cur, conn, cont, label, adate, execute, T, extra):
@@ -484,12 +519,13 @@ def stage_connections(cur, conn, cont, label, adate, execute, T, extra):
 
 def stage_messages(cur, conn, cont, op, owner, adate, execute, T, extra):
     rows, cols = cont.tables["messages"]
+    ctx = extra["create"]
     T["messages in file"] = len(rows)
     convs = collections.OrderedDict()
     for r in rows:
         convs.setdefault(field(r, cols, "conv"), []).append(r)
     T["conversations in file"] = len(convs)
-    want, partners = {}, {}
+    want, partners, names = {}, {}, {}
     drafts = spam = 0
     for cid, ms in convs.items():
         parts = set()
@@ -499,6 +535,10 @@ def stage_messages(cur, conn, cont, op, owner, adate, execute, T, extra):
                 if u:
                     parts.add(u)
         parts.discard(owner)
+        if len(parts) == 1:
+            pu = next(iter(parts))
+            names[cid] = next((field(m, cols, "from_name") for m in ms
+                               if normalize_linkedin_url(field(m, cols, "from_url")) == pu and field(m, cols, "from_name")), "")
         if len(parts) == 0:
             T["conversations with no profile URL (system or sponsored, skipped)"] += 1
         elif len(parts) > 1:
@@ -535,12 +575,19 @@ def stage_messages(cur, conn, cont, op, owner, adate, execute, T, extra):
                          "folder": field(m, cols, "folder"), "subject": field(m, cols, "subject"),
                          "attach": field(m, cols, "attach"), "conv": cid, "title": field(m, cols, "title")})
         if lead is None:
-            T["1:1 conversations with people not in leads (not imported)"] += 1
-            if in_n >= 2 or out_n >= 2:
-                in_touch_missing.add(url)
-            continue
+            T["1:1 conversations with people not in leads"] += 1
+            meets = in_n >= 2 or out_n >= 2
+            if not recs:
+                T["  of them with nothing importable (drafts, SPAM only): no lead made"] += 1
+            elif create_person(cur, ctx, url, names.get(cid, ""), "messages.csv",
+                               {"messages_from_them": in_n, "messages_from_operator": out_n}, ids, extra, T, "messages.csv"):
+                if meets and url not in in_touch_missing:
+                    in_touch_missing.add(url)
+                lead = ids[url]
+            if lead is None:
+                continue
         per_lead[lead].extend(recs)
-    T["people not in leads who meet the DM in-touch rule (not created)"] = len(in_touch_missing)
+    T["people created as leads who meet the DM in-touch rule (2+ messages from them or from the member)"] = len(in_touch_missing)
     T["drafts (skipped)"] = drafts
     T["SPAM folder messages (skipped)"] = spam
 
@@ -663,6 +710,7 @@ def existing_external_ids(cur, source: str) -> set:
 
 def stage_invitations(cur, conn, cont, op, owner, adate, execute, T, extra):
     rows, cols = cont.tables["invitations"]
+    ctx = extra["create"]
     T["invitations in file"] = len(rows)
     items = []
     for r in rows:
@@ -677,16 +725,21 @@ def stage_invitations(cur, conn, cont, op, owner, adate, execute, T, extra):
         if not partner or when is None:
             T["invitations with no profile URL or time (skipped)"] += 1
             continue
-        items.append((d, partner, when, r))
-    ids = with_pending(resolve_leads(cur, {p for _, p, _, _ in items}), {p for _, p, _, _ in items}, extra)
+        pname = field(r, cols, "to_name" if d == "OUTGOING" else "from_name")
+        items.append((d, partner, when, r, pname))
+    ids = with_pending(resolve_leads(cur, {i[1] for i in items}), {i[1] for i in items}, extra)
     src = "linkedin_archive:invitation"
     have = existing_external_ids(cur, src)
     new = 0
-    for d, partner, when, r in items:
+    for d, partner, when, r, pname in items:
         lead = ids.get(partner)
         if lead is None:
-            T["invitations with people not in leads (not imported)"] += 1
-            continue
+            T["invitations with people not in leads"] += 1
+            if not create_person(cur, ctx, partner, pname, "Invitations.csv", {"invitation_direction": d.lower()},
+                                 ids, extra, T, "Invitations.csv"):
+                T["  (not imported: lead creation is off)"] += 1
+                continue
+            lead = ids[partner]
         ext = sha(d, field(r, cols, "inviter"), field(r, cols, "invitee"), field(r, cols, "sent"))
         if ext in have and not isinstance(lead, tuple):
             T["invitations already imported"] += 1
@@ -893,7 +946,7 @@ def record_run(cur, owner_lead, summary: dict, supersede: bool, notes: list) -> 
         raise RuntimeError(f"{len(active)} active harvest/{HARVEST_KEY} rows")
     if active and not supersede:
         notes.append(f"harvest/{HARVEST_KEY}: an active row exists, so this run's row was not written "
-                     "(uq_assertions_active allows one; pass --supersede-previous to replace it). "
+                     "(uq_assertions_active allows one; --no-supersede was given). "
                      "The run's counts are in the enrichment_calls row.")
         return None
     if active:
@@ -972,7 +1025,9 @@ def run_archive(conn, path: Path, args, cache: dict) -> dict:
     label = f"{label_name} LinkedIn data export {adate.isoformat()} (Connections.csv, with company, position, connected on)"
     items_seen = items_new = 0
     files = {}
-    shared = {"include_recent": args.include_recent}   # and, in a plan, the people who the Connections stage would add, for the stages after it
+    shared = {"include_recent": args.include_recent,
+              "create": {"on": args.create_leads, "execute": execute, "adate": adate, "label_name": label_name,
+                         "ucols": upload_leads.detect_columns(["Name", "LinkedIn URL"])}}   # and, in a plan, the people who the Connections stage would add, for the stages after it
     for stage in stages:
         T = collections.Counter()
         print(f"[{path.name}] {stage} ...", flush=True)
@@ -1002,7 +1057,7 @@ def run_archive(conn, path: Path, args, cache: dict) -> dict:
         summary = {"archive_name": path.name, "archive_date": adate.isoformat(), "installment": cont.installment, "sha": digest,
                    "files": files, "counts": {s: v for s, v in out["stages"].items()}, "items_seen": items_seen,
                    "items_new": items_new}
-        rid = record_run(cur, owner_lead, summary, args.supersede_previous, notes)
+        rid = record_run(cur, owner_lead, summary, not args.no_supersede, notes)
         conn.commit()
         out["harvest_assertion"] = rid
     elif execute and items_new:
@@ -1052,10 +1107,17 @@ def main() -> int:
     ap.add_argument("--include-recent", action="store_true",
                     help="also import messages, comments and reactions newer than the last Unipile sync (default: leave "
                          "them for it, so the same message is not stored twice)")
-    ap.add_argument("--supersede-previous", action="store_true",
-                    help="replace an active harvest/linkedin_archive row (uq_assertions_active allows one)")
+    ap.add_argument("--no-supersede", action="store_true",
+                    help="refuse instead of replacing an active harvest/linkedin_archive row (uq_assertions_active allows one). "
+                         "Default: the older row is stamped removed_at/removed_by/removed_reason and kept as history")
+    ap.add_argument("--supersede-previous", action="store_true", help=argparse.SUPPRESS)   # the old opt-in; now the default
+    ap.add_argument("--create-leads", action=argparse.BooleanOptionalAction, default=True,
+                    help="make a lead of every person in messages.csv and Invitations.csv who is not one yet (default on; "
+                         "a plan counts them, --execute writes them; --no-create-leads leaves those rows out)")
     ap.add_argument("--json", action="store_true", help="also print the counts as JSON")
     args = ap.parse_args()
+    if args.supersede_previous and args.no_supersede:
+        ap.error("--supersede-previous and --no-supersede contradict each other")
     for p in args.archive:
         if not p.exists():
             ap.error(f"archive not found: {p}")
