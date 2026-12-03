@@ -702,3 +702,16 @@ where), verified against a record (source names the record), and inferred by `to
 `source NOT LIKE 'inferred:%'`. An inference is never written for a pair a confirmed or verified row covers, and
 carries ids, never message text, numbers or addresses. After the daily operator-chat sync, run
 `infer_referrers.py --client <instance> --execute --since last` (skill `marketbase-infer-referrers`).
+
+## A supporter is not a referrer; an attempt is not a referral
+
+`lead_introductions.kind` is `introduced`, `nominated` or `supported` (110). **`supported`** says one person helps
+the operator in a deal or relationship with another: `by` is the supporter, `whom` the other party (whom the deal
+is with), `to_operator` the operator (required), `purpose` free text such as `deal support`. It is not an
+introduction: `v_lead_referrers` reads `kind = 'introduced'` only, so a supporter never shows as "referred by".
+Read supporters in `v_lead_supporters` (per person: who supports the operator with them). `infer_referrers.py`
+never writes a `supported` row. Record one with `record_introduction.py add --kind supported --to-operator <name>`.
+
+An introduction that was **tried and did not convert** stays `introduced` with a purpose that starts `attempted:`
+(`attempted: did not convert`). `v_lead_referrers` leaves it out, so it is never the converting referrer;
+`v_lead_introduction_attempts` lists it. Keep the prefix exact: it is the flag the views read.
