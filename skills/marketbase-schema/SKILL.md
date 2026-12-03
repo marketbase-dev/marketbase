@@ -95,3 +95,7 @@ Tags use `<category>:<value>`, snake_case, lowercase, no spaces or hyphens.
 State tags use the present tense, for example `state:engagers_researched`.
 Tags capture mutable classification and are distinct from `lead_sources`
 (provenance) and `lead_qualifications` (versioned decisions).
+
+The `connector:*` tags (`cold`, `warm`, `willing`) record how warm the operator's relationship with a person is
+for introductions. They are the operator's own judgment, never inferred by a tool, and their notes carry who said
+so and when. Scans of a person's network skip leads tagged `connector:cold`; see `docs/CONVENTIONS.md`.
