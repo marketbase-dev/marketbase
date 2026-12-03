@@ -693,3 +693,12 @@ tags only.
 existing violations (deletes phantom/non-campaign conversation tags, resets phantom
 `replied` statuses to their prior status) and is idempotent — run it periodically as
 a guard. Any process that writes these tags must satisfy both rules at write time.
+
+## Inferred referrers are marked, never mixed with confirmed ones
+
+`lead_introductions` holds three kinds of "who referred whom": confirmed by a person (source names the person and
+where), verified against a record (source names the record), and inferred by `tools/infer_referrers.py` (source
+`inferred:<method>`, note `method=...; confidence=...; evidence=<ids>`). Read confirmed state with
+`source NOT LIKE 'inferred:%'`. An inference is never written for a pair a confirmed or verified row covers, and
+carries ids, never message text, numbers or addresses. After the daily operator-chat sync, run
+`infer_referrers.py --client <instance> --execute --since last` (skill `marketbase-infer-referrers`).
