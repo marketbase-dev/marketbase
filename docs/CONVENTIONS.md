@@ -715,3 +715,18 @@ never writes a `supported` row. Record one with `record_introduction.py add --ki
 An introduction that was **tried and did not convert** stays `introduced` with a purpose that starts `attempted:`
 (`attempted: did not convert`). `v_lead_referrers` leaves it out, so it is never the converting referrer;
 `v_lead_introduction_attempts` lists it. Keep the prefix exact: it is the flag the views read.
+
+## Connector warmth: `connector:cold`, `connector:warm`, `connector:willing`
+
+How warm the operator's relationship with a person is, for introduction purposes (111). Three lead tags,
+registered in `tag_definitions` with kind `decision`: `cold` (do not rely on this person as a connector, do not
+spend scans on their network), `warm` (a good relationship, not yet asked), `willing` (the person has said they
+will help with introductions). One at a time per person; a change is a new tag with a new note.
+
+The operator's own judgment is the only source. `notes` carries who said so and when
+(`<operator> (chat, <date>): <reason>`); `tagged_by` names the writer, never the evidence. A tool never infers
+one of these tags, and never removes one.
+
+**Scans of a person's network skip leads tagged `connector:cold`.** Before a Sales Navigator network scan
+(`CONNECTION_OF <person>`) or any other paid pull of one person's connections, drop every lead with a
+`connector:cold` row in `lead_tags`; report the skipped count instead of spending on them.
