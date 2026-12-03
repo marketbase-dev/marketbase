@@ -135,6 +135,31 @@ def insert_introduction(cur, kind, by, whom, *, to=None, to_operator=None, for_c
     return row[0] if row else None
 
 
+def promote_inferred(cur, kind, by, whom, *, to=None, to_operator=None, for_collective=None, purpose=None,
+                     happened_on=None, source, note=None):
+    """When the unique key is already held by an INFERRED row (source `inferred:...`), the insert is a no-op and a
+    confirmed record would be lost. Turn that row into the confirmed one: its source becomes `source`, its note
+    `note` plus what it was (" | was inferred: <old source>; <old note>"). Returns its id, or None when no
+    inferred row holds the key."""
+    cur.execute("""SELECT id::text, source, note FROM lead_introductions
+                    WHERE kind = %s AND by_kind = %s AND by_value = %s AND whom_kind = %s AND whom_value = %s
+                      AND to_kind IS NOT DISTINCT FROM %s AND to_value IS NOT DISTINCT FROM %s
+                      AND to_operator IS NOT DISTINCT FROM %s AND for_collective_id IS NOT DISTINCT FROM %s
+                      AND purpose IS NOT DISTINCT FROM %s AND source LIKE 'inferred:%%'""",
+                (kind, by[1], by[2], whom[1], whom[2], to[1] if to else None, to[2] if to else None,
+                 to_operator, for_collective, purpose))
+    rows = cur.fetchall()
+    if len(rows) != 1:
+        return None
+    rid, old_source, old_note = rows[0]
+    new_note = (note + " | " if note else "") + f"was inferred: {old_source}; {old_note or ''}".rstrip("; ")
+    cur.execute("""UPDATE lead_introductions SET source = %s, note = %s, happened_on = COALESCE(%s, happened_on)
+                    WHERE id = %s AND source LIKE 'inferred:%%'""", (source, new_note, happened_on, rid))
+    if cur.rowcount != 1:
+        raise RuntimeError(f"promoting {rid}: expected 1 row, got {cur.rowcount}")
+    return rid
+
+
 def shown(spec: str) -> str:
     """A person as echoed back: a LinkedIn URL as given, an identity spec by its kind only (no email or number)."""
     return f"<{spec.split(':', 1)[0]}>" if spec.startswith(SPEC_PREFIXES) else spec
@@ -159,6 +184,11 @@ def cmd_add(conn, a) -> int:
     row = insert_introduction(cur, a.kind, by, whom, to=to, to_operator=a.to_operator,
                               for_collective=a.for_collective, purpose=a.purpose, happened_on=a.on,
                               source=a.source, note=a.note)
+    promoted = None
+    if row is None:
+        promoted = promote_inferred(cur, a.kind, by, whom, to=to, to_operator=a.to_operator,
+                                    for_collective=a.for_collective, purpose=a.purpose, happened_on=a.on,
+                                    source=a.source, note=a.note)
     # invariant, inside the transaction: exactly one row now says this, and it resolves to both people
     cur.execute("""SELECT count(*) FROM v_lead_introductions
                     WHERE kind = %s AND by_lead_id = %s AND whom_lead_id = %s
@@ -169,7 +199,7 @@ def cmd_add(conn, a) -> int:
         conn.rollback()
         sys.exit(f"rolled back: the introduction does not read back ({n} rows)")
     conn.commit()
-    print(f"{'recorded' if row else 'already on file'}: {a.kind} {shown(a.by)} -> {shown(a.whom)}"
+    print(f"{'recorded' if row else 'confirmed (was inferred)' if promoted else 'already on file'}: {a.kind} {shown(a.by)} -> {shown(a.whom)}"
           + (f" to {shown(a.to) if a.to else a.to_operator}" if (a.to or a.to_operator) else "")
           + (f" for {a.purpose}" if a.purpose else ""))
     return 0
