@@ -103,5 +103,5 @@ defines none. `--since last` reads the run record and goes back one day to cover
 
 An inference is a lead, not a fact. When the owner confirms or corrects one, record the confirmed row with
 `record_introduction.py add` (people may be named by LinkedIn URL or `email:<addr>`, `phone:<number>`,
-`crm:<CRM contact id>`, `urn:<member urn>`, `lead:<lead id>`); the inferred row for that pair then stays as history and is never
-written again.
+`crm:<CRM contact id>`, `urn:<member urn>`, `lead:<lead id>`); a row an inference already holds for that pair is promoted: its source becomes the confirmed
+one and its note keeps `was inferred: <method>; <old note>`. Nothing is dropped silently.

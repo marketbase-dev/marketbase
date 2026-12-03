@@ -289,6 +289,17 @@ def run(conn):
     check("an indirect confirmed row covers the pair against a direct inference", res3[0][0].startswith("skipped"))
     cur.execute("SELECT count(*) FROM v_lead_referrers WHERE evidence = 'inferred' AND method IS NOT NULL AND confidence IS NOT NULL AND evidence_ids IS NOT NULL")
     check("the view parses method, confidence and evidence ids from an inferred note", cur.fetchone()[0] >= 1)
+    # a confirmed record whose key an inferred row holds promotes that row (it would otherwise be dropped silently)
+    pre = T.write(cur, [T.Cand("contact_name_via", carol, ivy, "high", ["contact:p"])], "Test Operator", True, T.Counts())
+    cur.execute("SELECT count(*) FROM v_lead_introductions WHERE by_lead_id = %s AND whom_lead_id = %s", (carol, ivy))
+    n_before = cur.fetchone()[0]
+    check("the pair is held by an inferred row", n_before >= 1)
+    check("a confirmed record over an inferred key writes no second row but promotes it",
+          RI.insert_introduction(cur, "introduced", ident(carol), ident(ivy), to_operator="Test Operator", source="owner (test chat)") is None
+          and RI.promote_inferred(cur, "introduced", ident(carol), ident(ivy), to_operator="Test Operator", source="owner (test chat)", note="said so") is not None)
+    cur.execute("SELECT source, note FROM v_lead_introductions WHERE by_lead_id = %s AND whom_lead_id = %s AND source NOT LIKE 'inferred:%%'", (carol, ivy))
+    got = cur.fetchall()
+    check("... the row is now confirmed and its note keeps what it was", len(got) == 1 and got[0][0] == "owner (test chat)" and "was inferred: inferred:" in got[0][1], str(got))
     # a rerun adds nothing
     total = len(rows(cur))
     res2 = T.write(cur, cands + [two], "Test Operator", True, T.Counts())
