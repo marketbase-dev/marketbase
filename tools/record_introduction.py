@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """record_introduction.py — who introduced or nominated whom (schema 099).
 
-  add    --client X --kind introduced|nominated --by PERSON --whom PERSON
+  add    --client X --kind introduced|nominated|supported --by PERSON --whom PERSON
          [--to PERSON | --to-operator NAME] [--for-collective ID] [--purpose TEXT] [--on YYYY-MM-DD]
          --source WHO [--note TEXT] [--create]
          Records one introduction or nomination. PERSON is a LinkedIn URL, or an identity spec:
@@ -10,6 +10,10 @@
          who is not on file is refused, unless --create: then a person is added with the URL alone
          and a manual_add source naming this tool, for an enrichment run to fill in.
          Recording the same introduction again writes nothing.
+         --kind supported: --by SUPPORTS the operator in a deal or relationship with --whom (not an introduction,
+         never a referrer; read it in v_lead_supporters). Needs --to-operator; purpose e.g. "deal support".
+         A purpose starting "attempted:" marks an introduction that was tried and did not convert: it is not
+         counted as the person's referrer (v_lead_referrers) and is listed in v_lead_introduction_attempts.
   amend  --client X --id ID [--for-collective ID] [--purpose TEXT] [--to-operator NAME]
          [--on YYYY-MM-DD] [--note TEXT] --source WHO
          Corrects one recorded introduction, by the id `list` prints. Only the fields given change;
@@ -173,6 +177,10 @@ def cmd_add(conn, a) -> int:
     if by[0] == whom[0]:
         sys.exit("by and whom are the same person")
     to = person(cur, a.to, a.create, why) if a.to else None
+    if a.kind == "supported" and not a.to_operator:
+        sys.exit("--kind supported needs --to-operator: the operator being supported")
+    if a.kind == "supported" and a.to:
+        sys.exit("--kind supported takes --to-operator, not --to")
     if a.to_operator:
         cur.execute("SELECT count(*) FROM outbound_operators WHERE display_name = %s", (a.to_operator,))
         if not cur.fetchone()[0]:
@@ -264,6 +272,10 @@ def cmd_list(conn, a) -> int:
                       FROM v_lead_introductions {where} ORDER BY recorded_at""", args)
     rows = cur.fetchall()
     for iid, kind, by, whom, to, coll, purpose, on, source in rows:
+        if kind == "supported":  # "to" is the operator being supported
+            print(f"  {by or '?'} supports {to or 'the operator'} with {whom or '?'}" + (f" for {purpose}" if purpose else "")
+                  + (f" on {on}" if on else "") + f"  [{source}]  id {iid}")
+            continue
         print(f"  {by or '?'} {kind} {whom or '?'}" + (f" to {to}" if to else "") + (f" for {purpose}" if purpose else "")
               + (f" ({coll})" if coll else "") + (f" on {on}" if on else "") + f"  [{source}]  id {iid}")
     print(f"{len(rows)} introduction(s)")
@@ -275,7 +287,7 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("add")
     s.add_argument("--client", required=True)
-    s.add_argument("--kind", required=True, choices=["introduced", "nominated"])
+    s.add_argument("--kind", required=True, choices=["introduced", "nominated", "supported"])
     s.add_argument("--by", required=True, help="LinkedIn URL, or email:/phone:/crm:/urn: spec, of the person who made it")
     s.add_argument("--whom", required=True, help="LinkedIn URL, or email:/phone:/crm:/urn: spec, of the person it was about")
     g = s.add_mutually_exclusive_group()
