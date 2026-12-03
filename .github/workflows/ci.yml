@@ -128,6 +128,9 @@ jobs:
       - name: Unipile paging, cache and secret lookup
         run: python3 tools/test_unipile_paging.py
 
+      - name: Referrer inference parsers
+        run: python3 tools/test_infer_referrers.py
+
       - name: Migrations apply cleanly
         run: |
           export MARKETBASE_URL="postgresql://postgres:postgres@localhost:5432/postgres"
@@ -182,6 +185,13 @@ jobs:
         run: |
           export MARKETBASE_URL="postgresql://postgres:postgres@localhost:5432/postgres"
           python3 scripts/check_moltsets.py
+
+      # The referrer inference (tools/infer_referrers.py) on a synthetic world: each method's rows, confirmed pairs
+      # never overwritten, reruns write nothing, the resumable email cursor, and record_introduction identity specs.
+      - name: Referrer inference behaves
+        run: |
+          export MARKETBASE_URL="postgresql://postgres:postgres@localhost:5432/postgres"
+          python3 scripts/check_infer_referrers.py
 
       # 075: nothing deletes, foreign keys included. A new migration that
       # declares ON DELETE CASCADE / SET NULL fails here.

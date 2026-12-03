@@ -24,6 +24,7 @@ Read the skill for the requested operation:
 - Enrich leads with MoltSets in priority tiers (free or paid plan, cache first): `skills/marketbase-moltsets-enrich/SKILL.md`.
 - Import a LinkedIn data archive (connections, messages, invitations, own posts and engagement): `skills/marketbase-import-linkedin-archive/SKILL.md`.
 - Read and sync a connected LinkedIn account through Unipile (connections, DMs, likes and comments): `skills/marketbase-unipile-sync/SKILL.md`.
+- Infer who referred each person (contact names, deal names, WhatsApp groups and shared contacts, intro emails): `skills/marketbase-infer-referrers/SKILL.md`.
 
 These skills describe workflows. Execute the documented workflow directly,
 keeping the same versioned verdicts, cache semantics, and durable batches. Stop
