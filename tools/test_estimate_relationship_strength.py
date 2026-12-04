@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Tests for estimate_relationship_strength.py and company_fit_light.py: pure functions, no database, no network.
+Every name and URL is invented.
+
+  python3 tools/test_estimate_relationship_strength.py
+"""
+from __future__ import annotations
+
+import collections
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import company_fit_light as F  # noqa: E402
+import estimate_relationship_strength as E  # noqa: E402
+
+LI = "https://www.linkedin.com/in/"
+
+
+def check(cond, msg):
+    if not cond:
+        raise AssertionError(msg)
+
+
+def counter(**kw):
+    c = collections.Counter()
+    c.update(kw)
+    return c
+
+
+# interaction
+check(E.interaction(counter())[0] == 0, "no interaction scores 0")
+check(E.interaction(counter(reacted_to_helper=1))[0] == 8, "one reaction is 8")
+check(E.interaction(counter(reacted_to_helper=10, commented_on_helper=2, helper_commented_on=1))[0] == 65,
+      "20 + 25 + 20")
+check(E.interaction(counter(helper_reposted=1, helper_reacted_to=3))[0] == 15, "a repost beats a reaction, no stacking")
+
+# shared context: same small employer for 24 months, a big one is halved
+acme = [(E.norm("Acme Labs"), E.ym("2020-01"), E.ym("2022-01"), "Acme Labs")]
+check(E.shared_context(acme, [], acme, [])[0] == 8 + 24 // 4, "small employer overlap")
+big = [(E.norm("Microsoft"), E.ym("2020-01"), E.ym("2022-01"), "Microsoft")]
+check(E.shared_context(big, [], big, [])[0] == (8 + 24 // 4) // 2, "very large employer is halved")
+apart = [(E.norm("Acme Labs"), E.ym("2023-01"), E.ym("2024-01"), "Acme Labs")]
+check(E.shared_context(acme, [], apart, [])[0] == 0, "no overlap in time, no points")
+sch = [(E.norm("Example University"), E.ym("2007"), E.ym("2011"), "BSc")]
+sch2 = [(E.norm("Example University"), E.ym("2008"), E.ym("2012"), "BSc")]
+check(E.shared_context([], sch, [], sch2)[0] == 6, "same school, same years")
+
+# identifiers: a vanity URL and a URN match the same person only through shared tokens
+check(E.toks(LI + "Jane-Doe") == {"jane-doe"}, "slug lowercased")
+check("acoaaa123" in E.toks("ACoAAA123"), "URN lowercased")
+
+# engagement counting
+activity = {"comments": {"items": [{"target_post": {"author": {"url": LI + "dana-example"}}}]},
+            "reactions": {"items": []}, "reposts": {"items": []}}
+cnt = E.engagement_counts(activity,
+                          {"p1": [{"reactor": {"url": LI + "dana-example"}}, {"reactor": {"url": LI + "lee-sample"}}]},
+                          {"p1": [{"commenter": {"url": LI + "dana-example"}, "replies": []}]})
+c = E.counts_for({"dana-example"}, cnt)
+check(c["reacted_to_helper"] == 1 and c["commented_on_helper"] == 1 and c["helper_commented_on"] == 1, str(dict(c)))
+check(E.counts_for({"nobody"}, cnt) == collections.Counter(), "unknown person has no counts")
+
+# score caps at 100 and carries evidence
+s = E.score(counter(reacted_to_helper=9, commented_on_helper=3, helper_commented_on=1), acme, [], acme, [], "")
+check(s["ers"] == 20 + 25 + 20 + 14 and s["why"], str(s))
+
+# light company fit
+gl = {"current_company_industry": "Computer Software", "employee_count_range": "201 to 500", "location_country": "Israel"}
+sc, comp, unk = F.light(gl, "founder/CEO", "Co-Founder & CEO")
+check(sc == 98 and not unk, f"founder scores 8 of 10 on gtm, got {sc} {comp}")
+check(F.light({"location_country": "Israel"}, "CRO", "CRO")[0] is None, "two unknowns withhold the score")
+check(F.light({"current_company_industry": "Computer Software", "location_country": "Israel"}, None, "Engineer")[2] == ["size"],
+      "a missing input is unknown, not zero")
+print("ok")

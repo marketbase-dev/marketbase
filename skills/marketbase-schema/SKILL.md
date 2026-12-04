@@ -99,3 +99,8 @@ Tags capture mutable classification and are distinct from `lead_sources`
 The `connector:*` tags (`cold`, `warm`, `willing`) record how warm the operator's relationship with a person is
 for introductions. They are the operator's own judgment, never inferred by a tool, and their notes carry who said
 so and when. Scans of a person's network skip leads tagged `connector:cold`; see `docs/CONVENTIONS.md`.
+
+`network:relationship_strength:<helper lead id>` is a tool estimate (0-100) of how well a helper knows a person in their
+network, from post interaction and shared employer, school or YC batch. It is written only by
+`estimate_relationship_strength.py` (dry run by default, `--write` to record), is versioned in `asserted_by`, and is
+not connector warmth, which is the operator's own judgement; see `docs/CONVENTIONS.md`.
