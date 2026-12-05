@@ -77,4 +77,23 @@ for m in ("self_serve_paid", "free_trial", "freemium"):
     check(g[0] == 0 and "gate" in g[1], f"{m} is gated out, got {g}")
 check(F.light(gl, "founder/CEO", "Co-Founder & CEO", "demo_only")[0] == 98, "demo_only passes")
 check("entry_motion" in F.light(gl, "founder/CEO", "Co-Founder & CEO")[2], "unchecked motion is listed as unknown")
+# no-employer gate and the place check
+for c in (None, "", "Stealth Startup", "Stealth", "Self-employed", "Freelance", "Builder"):
+    g = F.light(gl, "founder/CEO", "Co-Founder & CEO", "demo_only", c)
+    check(g[0] == 0 and "gate" in g[1], f"employer {c!r} is gated out, got {g}")
+check(F.light(gl, "founder/CEO", "Co-Founder & CEO", "demo_only", "Acme Corp")[0] == 98, "a real employer passes")
+check(F.geo_bucket("Tel Aviv District", "IL") == "IL" and F.geo_bucket("New York", "US") == "NYC"
+      and F.geo_bucket("Brooklyn, New York", None) == "NYC" and F.geo_bucket("Austin, Texas", "US") == ""
+      and F.geo_bucket(None, None) == "", "geo bucket")
+# size, website, role and service-provider rules
+g = F.light(gl, "founder/CEO", "CEO", "demo_only", "Acme", 10, "https://acme.example")
+check(g[0] == 0 and "10 or fewer" in g[1]["gate"], f"size gate {g}")
+check(F.light(gl, "founder/CEO", "CEO", "demo_only", "Acme", 50, "")[0] == 0, "no website is a gate")
+check(F.light(gl, "founder/CEO", "CEO", "demo_only", "Acme", 50, "https://acme.example")[0] == 98, "50 with a site passes")
+check(F.classify_role("Partner", "", "Acme Ventures", "Venture Capital & Private Equity") == "investor", "vc partner")
+check(F.classify_role("Head of Platform", "", "Acme Capital", None) == "investor", "value creation at a fund")
+check(F.classify_role("Founder & CEO", "", "Acme", "Computer Software") == "founder", "founder")
+check(F.classify_role("VP Sales", "", "Acme", "Computer Software") == "operator", "operator")
+check(F.category("founder", "gtm_service_provider") == "gtm_service_provider" and F.category("founder", "product_company") == "founder", "service tag")
+check(F.summary([{"category": "investor", "name": "a", "title": "t", "company": "c"}]).count("B. Investors") == 1, "summary")
 print("ok")
