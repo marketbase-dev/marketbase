@@ -52,7 +52,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lib  # noqa: E402
 
-# Installed (~/.claude/tools/marketbase) schema/ sits beside the tools; in the repo it is one up.
+# In a plugin install schema/ sits beside the tools; in the repo it is one up.
 MIGRATION = next((d / "080_lead_merge.sql" for d in (lib.SCHEMA_DIR, Path(__file__).resolve().parent.parent / "schema")
                   if (d / "080_lead_merge.sql").exists()), lib.SCHEMA_DIR / "080_lead_merge.sql")
 

@@ -6,7 +6,7 @@ Bundle contents (intentionally lean — anything queryable on demand is OUT):
   2. Conventions (verbatim copy of CONVENTIONS.md)
   3. Schema model (the three-pillar narrative)
   4. Schema reference (live query against this client's DB)
-  5. Skill catalog (frontmatter from each ~/.claude/skills/marketbase-*/SKILL.md)
+  5. Skill catalog (frontmatter from each marketbase-*/SKILL.md in this repo's skills/ folder)
 
 Usage:
   python3 rebuild_context.py --client Acme
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import re
 import sys
 import urllib.request
@@ -28,13 +29,11 @@ from lib import connect, database_url, load_client_env  # noqa: E402
 
 
 MARKETBASE_ROOT = Path(__file__).resolve().parent
-SKILLS_ROOT = Path.home() / ".claude" / "skills"
+SKILLS_ROOT = MARKETBASE_ROOT.parent / "skills"   # beside tools/, in a checkout and in a plugin install
 CONVENTIONS = MARKETBASE_ROOT / "CONVENTIONS.md"
 SCHEMA_DIR = MARKETBASE_ROOT / "schema"
-CUSTOMERS_ROOT = Path(
-    "<your-documents-root>/"
-    "My Drive/Impact11/Customers and Partners"
-)
+# Where each instance's GTM folders live: set MARKETBASE_CONTEXT_ROOT (no default).
+CUSTOMERS_ROOT = Path(os.environ.get("MARKETBASE_CONTEXT_ROOT", "."))
 
 HASH_FOOTER_RE = re.compile(r"<!--\s*inputs_hash:\s*([0-9a-f]+)\s*-->")
 
@@ -281,7 +280,7 @@ def render_bundle(client: str) -> str:
     parts.append("")
     parts.append(
         "_The following section is a verbatim copy of "
-        "`~/.claude/tools/MarketBase/CONVENTIONS.md` — the behavior contract "
+        "`docs/CONVENTIONS.md` — the behavior contract "
         "shared by every MarketBase skill and orchestrator._"
     )
     parts.append("")
@@ -310,7 +309,7 @@ def render_bundle(client: str) -> str:
     parts.append("")
     parts.append(
         "_Every skill whose folder name starts with `marketbase-` under "
-        "`~/.claude/skills/`. Description is the `description:` line from "
+        "the plugin's `skills/` folder. Description is the `description:` line from "
         "each skill's frontmatter._"
     )
     parts.append("")
@@ -401,6 +400,8 @@ def main():
                     help="Rebuild even if inputs_hash matches")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
+    if not os.environ.get("MARKETBASE_CONTEXT_ROOT"):
+        sys.exit("rebuild_context: set MARKETBASE_CONTEXT_ROOT to the folder that holds one folder per instance.")
 
     clients = [args.client] if args.client else discover_clients()
     for c in clients:

@@ -27,8 +27,8 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import connect  # noqa: E402
 
-DRIVE = Path.home() / ("Library/CloudStorage/GoogleDrive-you@example.com/My Drive"
-                       "/Impact11/Customers and Partners")
+# One folder per instance holds its GTM folder: set MARKETBASE_CONTEXT_ROOT (same setting as rebuild_context.py).
+DRIVE = Path(os.environ.get("MARKETBASE_CONTEXT_ROOT", "."))
 
 SQL = """
 WITH cand AS (
@@ -99,6 +99,8 @@ def main() -> int:
     ap.add_argument("--output", default="")
     args = ap.parse_args()
 
+    if not args.output and not os.environ.get("MARKETBASE_CONTEXT_ROOT"):
+        ap.error("pass --output, or set MARKETBASE_CONTEXT_ROOT")
     out = Path(args.output) if args.output else (
         DRIVE / args.client / f"{args.client} GTM"
         / f"{args.client} buying committee - {args.tier} - {date.today()}.csv")

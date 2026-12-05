@@ -39,7 +39,7 @@ no vendor, no account connection. The two can be combined (see the end).
    of the process. The tools also accept `UNIPILE_BASE_SERVER` + `UNIPILE_ACCESS_TOKEN`, the older
    spelling. They never print them.
 3. **The database.** `MARKETBASE_DB_CONNSTRING` (or `MARKETBASE_URL`) in the environment, or a secret
-   store: the toolkit looks for `secret_store.py` in `$MARKETBASE_SECRETS_DIR` and `~/.claude/tools`.
+   store: the toolkit looks for `secret_store.py` in `$MARKETBASE_SECRETS_DIR` and the plugin layout.
 4. **A registered operator.** One active `outbound_operators` row with the Unipile account id:
 
 ```bash

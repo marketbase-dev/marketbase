@@ -10,7 +10,7 @@ Covers the two things that broke the first real runs of the Unipile sync (2026-1
     rule. Every page is now stored before it is read, and --from-cache reads the stored pages and calls Unipile only for a page not yet stored.
   * lib.connect needed the private `secret_store` module and died with ModuleNotFoundError wherever it
     was not on sys.path (a plain checkout of this repo). It now finds the module in $MARKETBASE_SECRETS_DIR
-    or ~/.claude/tools, and without one reads the connection string from the environment.
+    (or the plugin layout), and without one reads the connection string from the environment.
 
 All names, ids and URLs below are synthetic.
 """

@@ -23,7 +23,7 @@
 -- renders as one unnamed in-territory group; new writers always fill both.
 --
 -- In a client's own marketbase, `scope` stays as 051 defined it ('default' =
--- client-wide). In Impact 11's OWN marketbase -- which sizes prospects before
+-- client-wide). In the operator's OWN marketbase -- which sizes prospects before
 -- they have a database -- `scope` carries the prospect's name instead, one row
 -- per prospect. The two uses never meet in one database.
 

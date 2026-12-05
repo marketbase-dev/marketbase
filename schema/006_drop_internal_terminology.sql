@@ -1,4 +1,4 @@
--- MarketBase schema, migration 006 — remove internal Impact 11 terminology
+-- MarketBase schema, migration 006 — remove internal terminology
 --
 -- The schema should be neutral and shareable across clients. Earlier drafts
 -- leaked internal-pipeline terminology that doesn't belong in the generic

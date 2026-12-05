@@ -76,7 +76,7 @@ Do NOT block on:
 - vendors and APIs the code calls: LinkedIn, Clay, Anthropic, OpenAI, Supabase, \
 Neon, Postgres, GitHub, Infisical, RapidAPI, Apollo, HubSpot, Salesforce, n8n, \
 Cloudflare, AWS. Naming an integration is not naming a client.
-- the consultancy's own name (Impact 11, including as a `--client` or instance \
+- the consultancy's own name (including as a `--client` or instance \
 name for its own database) and its product names
 - the communities the consultancy itself runs (NYC GTM, TLV GTM, Link GTM): \
 they are the owner's own, not clients
