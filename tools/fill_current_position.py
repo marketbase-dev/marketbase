@@ -15,12 +15,13 @@ Usage:
   python3 fill_current_position.py --client Acme --lead-file leads.csv --refresh
 """
 from __future__ import annotations
-import argparse, sys, csv as _csv
+import argparse, os, sys, csv as _csv
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-sys.path.insert(0, str(Path.home() / ".claude/tools/MarketBase"))
-sys.path.insert(0, str(Path.home() / ".claude/tools/acme-qualify"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+if os.environ.get("MARKETBASE_QUALIFY_DIR"):      # the folder holding qualify.py (enrich_person)
+    sys.path.insert(0, os.environ["MARKETBASE_QUALIFY_DIR"])
 from lib import connect                       # type: ignore  # noqa: E402
 from qualify import enrich_person             # type: ignore  # noqa: E402
 

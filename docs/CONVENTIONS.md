@@ -543,7 +543,7 @@ When a client needs a workflow that chains generic primitives in client-specific
 
 These skills:
 
-- Live alongside the generic MarketBase skills under `~/.claude/tools/MarketBase/`.
+- Live alongside the generic MarketBase skills in the same plugin (`skills/`).
 - Read **only** the client's MarketBase (passed `--client <Name>`).
 - Read per-client classifier configs from `~/.claude/clients/<Client>/classifiers/<name>.yaml` (planned — for now, decision logic lives in the skill itself).
 - Compose the generic primitives (`marketbase-tag-lead`, `marketbase-classify`, etc.) rather than re-implementing them.

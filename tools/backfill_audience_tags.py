@@ -18,7 +18,8 @@ apply, so it can't drift from the rules.
 from __future__ import annotations
 import argparse, os, sys
 from pathlib import Path
-sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
+for _d in filter(None, os.environ.get("MARKETBASE_EXTRA_PATH", "").split(os.pathsep)):   # folders holding competitor_targeting/
+    sys.path.insert(0, _d)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from competitor_targeting.audiences import (  # noqa: E402
     audience_verdict, ACTIVITY_MINING, CONNECTION_TRACKING)

@@ -16,9 +16,8 @@ the last recorded row. Current status = latest row per lead for this event.
 
 Auth: the Luma session cookie value is read from the env var named by
 --cookie-env (default LUMA_SESSION_COOKIE) — never from argv, never from disk.
-Grab it from the logged-in browser profile:
-  node ~/.claude/tools/browser-operate/browser_operation/cookies.js \
-       --profile "<name>" --domain luma.com --names "luma.auth-session-key"
+Grab it from the logged-in browser profile (domain luma.com, cookie
+"luma.auth-session-key") with your browser tooling's cookie export.
 
 Usage:
   LUMA_SESSION_COOKIE=... python3 ingest_luma_guests.py \
@@ -156,7 +155,7 @@ def find_lead(cur, email: str | None, li_url: str | None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--client", default="Impact 11")
+    ap.add_argument("--client", required=True)
     ap.add_argument("--event-id", required=True)
     ap.add_argument("--source-label", required=True)
     ap.add_argument("--tag", required=True,

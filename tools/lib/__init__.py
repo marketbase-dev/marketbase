@@ -1,7 +1,7 @@
 """Shared library for all marketbase-* skills.
 
 The convention:
-  - Each MarketBase instance has a Neon project (Impact 11 org).
+  - Each MarketBase instance has a Neon project (your Neon org).
   - The Postgres connection string lives in that instance's own Infisical
     project (see ../../infisical_credentials.json), falling back to
     ~/.env.<ClientName> for instances not yet migrated off env files.
@@ -241,14 +241,12 @@ def _find_secret_tools() -> Path | None:
     """The folder holding `secret_store.py` and `db_identity.py`, the optional modules that resolve a
     scoped secret and prove which database a connection reached.
 
-    Looked for, in order: $MARKETBASE_SECRETS_DIR, the folder two levels above the toolkit (the layout
-    inside a plugin install), then ~/.claude/tools. A checkout of this repo under /opt/... has them in
-    none of the first two, so every tool died with `No module named 'secret_store'` until the third was
-    added (2026-12-02). None when nobody has them: connect() then reads MARKETBASE_DB_CONNSTRING or
-    MARKETBASE_URL from the environment."""
+    Looked for, in order: $MARKETBASE_SECRETS_DIR, then the folder two levels above the toolkit (the
+    layout inside a plugin install). A plain checkout of this repo has them in neither, so set
+    $MARKETBASE_SECRETS_DIR there. None when nobody has them: connect() then reads
+    MARKETBASE_DB_CONNSTRING or MARKETBASE_URL from the environment."""
     for d in (os.environ.get("MARKETBASE_SECRETS_DIR"),
-              Path(__file__).resolve().parent.parent.parent,
-              Path.home() / ".claude" / "tools"):
+              Path(__file__).resolve().parent.parent.parent):
         if d and (Path(d) / "secret_store.py").is_file():
             return Path(d)
     return None
@@ -368,7 +366,7 @@ def database_url(client: str) -> str:
     to GTM_DB_CONNSTRING meant a client without a MarketBase secret connected to
     its own live gtmdb — and marketbase-init-client would have migrated it.
     Falling through Infisical scopes (__private__ then __team__) meant resolving
-    to *Impact 11's* MarketBase database, which really does hold this key.
+    to a different instance's MarketBase database, which really does hold this key.
     Neither failure said anything; both wrote to the wrong database.
     """
     load_client_env(client)   # keeps every other secret resolving as before
@@ -383,7 +381,6 @@ def database_url(client: str) -> str:
         f"No {DB_KEY} for {client!r} in its own Infisical project or "
         f"~/.env.{client}, so {client!r} is not a MarketBase instance.\n"
         f"  If it should be, run marketbase-init-client.\n"
-        f"  If it is still on gtmdb, use ~/.claude/tools/gtmdb/ instead.\n"
         f"(Only {DB_KEY} is accepted, and only from this client's own scope — "
         f"the old fallbacks resolved to a live gtmdb or to another instance's "
         f"database.)"

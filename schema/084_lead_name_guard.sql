@@ -7,7 +7,7 @@
 -- f"{p.get('first_name','')} {p.get('last_name','')}"; the default applies only
 -- when the key is missing, and Blitz/Icypeas send it with a null, so Python
 -- formatted None into the text. The writers are fixed (one null-safe helper,
--- ~/.claude/tools/person_name.py); this makes the database refuse the next one.
+-- person_name.py); this makes the database refuse the next one.
 --
 -- 1. CHECK leads_name_not_formatted_none: no word "None" in a name. Added NOT
 --    VALID: it binds every new write at once, and the existing rows are repaired

@@ -101,7 +101,7 @@ def main() -> int:
     env = load_client_env(args.client)
     key = os.environ.get("RAPIDAPI_KEY") or env.get("RAPIDAPI_KEY")
     if not key:
-        sys.exit("RAPIDAPI_KEY missing (Infisical: Impact 11 Team).")
+        sys.exit("RAPIDAPI_KEY missing (Infisical: your team project).")
 
     conn = connect(args.client)
     sql = f"SELECT l.id, l.name, l.linkedin_url FROM leads l WHERE {args.where} ORDER BY l.name"

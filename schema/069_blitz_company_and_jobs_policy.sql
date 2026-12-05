@@ -1,7 +1,7 @@
 -- 069_blitz_company_and_jobs_policy.sql
 -- Two Blitz endpoints were being cached with no enrichment_source_policy row,
 -- so their responses never expired. Found 2026-10-31 after
--- blitz_enrich_people.py enriched ~11k companies in Impact 11.
+-- blitz_enrich_people.py enriched ~11k companies in the operator's own instance.
 --
 -- /v2/enrichment/company: 90 days. Industry, headcount, size band and HQ move
 -- far more slowly than a person's job; same window as saleleads'

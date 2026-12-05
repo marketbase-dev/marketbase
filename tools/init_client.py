@@ -2,13 +2,13 @@
 """marketbase-init-client — provision a new Neon project for a client.
 
 Steps:
-  1. Resolve the Impact 11 Neon org id (`<your-neon-org-id>`).
+  1. Resolve the Neon org id (`--org-id`, or $MARKETBASE_NEON_ORG_ID).
   2. Check if a project named `marketbase-<client>` already exists.
      - If yes, reuse it (skill is idempotent).
      - If no, create it.
   3. Find or create the client's own Infisical project (named exactly
      `<ClientName>`) and register it as a scope in
-     `~/.claude/tools/infisical_credentials.json`.
+     `infisical_credentials.json` (INFISICAL_MAP, beside the toolkit).
   4. Store the connection URI there as `MARKETBASE_DB_CONNSTRING`. Nothing is
      written to `~/.env.<ClientName>`; a line left there by an older run is
      moved into the vault and removed from the file.
@@ -38,7 +38,7 @@ from lib import (env_path, apply_schema, connect, infisical_instance,
 # The vault environment every scope in infisical_credentials.json uses.
 INFISICAL_ENV = "dev"
 
-ORG_ID_DEFAULT = "<your-neon-org-id>"   # Impact 11
+ORG_ID_DEFAULT = os.environ.get("MARKETBASE_NEON_ORG_ID", "<your-neon-org-id>")
 
 # Compute size for a new instance: autoscaling from 0.25 to 1 compute unit.
 # Neon bills awake time x size, and an instance spends most of its awake
@@ -251,7 +251,7 @@ def ensure_identity(client: str, project_id: str) -> None:
         if n_tables:
             sys.exit(f"{client}: the database has {n_tables} table(s) and no db_identity row, so "
                      f"it is not a new instance. If it really is {client!r}, stamp it yourself:\n"
-                     f"  python3 ~/.claude/tools/stamp_db_identity.py --client {client!r}")
+                     f"  python3 stamp_db_identity.py --client {client!r}   (in $MARKETBASE_SECRETS_DIR)")
         stamp(conn, client, "marketbase",
               note=f"Created by init_client.py on {date.today()} (Neon {project_id})")
         print(f"  ✓ Stamped the new database as {client!r}/marketbase", flush=True)
@@ -263,7 +263,7 @@ def main():
     ap = argparse.ArgumentParser(prog="marketbase-init-client")
     ap.add_argument("client", help="Client name (e.g. Acme). PascalCase recommended.")
     ap.add_argument("--org-id", default=ORG_ID_DEFAULT,
-                    help=f"Neon org id (default: Impact 11 = {ORG_ID_DEFAULT}).")
+                    help=f"Neon org id (default: $MARKETBASE_NEON_ORG_ID, else {ORG_ID_DEFAULT}).")
     ap.add_argument("--region", default="aws-us-east-1")
     args = ap.parse_args()
 
