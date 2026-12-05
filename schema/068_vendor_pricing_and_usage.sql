@@ -16,7 +16,7 @@
 --                          (by the vendor's own name), so capability questions
 --                          are answerable from the table.
 --   vendor_usage_snapshots calls per endpoint per instance over a window,
---                          written by vendor_usage_snapshot.py. Only Impact 11's
+--                          written by vendor_usage_snapshot.py. Only the operator's
 --                          own instance holds rows: the tool reads every
 --                          instance and writes the house copy.
 --

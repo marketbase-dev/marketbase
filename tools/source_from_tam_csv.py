@@ -36,7 +36,7 @@ from psycopg2.extras import Json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import normalize_linkedin_url, linkedin_handle, member_urn_token, resolve_canonical_url
 
-SALELEADS = os.path.expanduser("~/.claude/tools/saleleads/saleleads_cli.py")
+SALELEADS = os.environ.get("SALELEADS_CLI") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "saleleads_cli.py")   # set SALELEADS_CLI to the real path
 
 TARGET_GEOS = {  # full country names (qualifier's TARGET_GEOS, lowercased)
     "united states","usa","us","canada","united kingdom","uk","england",

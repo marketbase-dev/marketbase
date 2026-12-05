@@ -5,7 +5,7 @@ with the person's real name, or with NULL when no source has one.
 Why (2026-11-05): vendor normalisers built names as
 f"{p.get('first_name','')} {p.get('last_name','')}", and a key present with a
 null value formatted as "None". 97 leads across six instances were stored as
-"None None". The writers are fixed (~/.claude/tools/person_name.py) and 084 makes
+"None None". The writers are fixed (person_name.py) and 084 makes
 the database refuse such a name; this repairs the rows already there, so 085 can
 validate the guard.
 

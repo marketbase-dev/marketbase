@@ -137,7 +137,7 @@ def validate_notes_against_allowlist(tag: str, notes: str | None) -> None:
         if has_notes:
             print(f"  ⚠ tag '{tag}' is not on the note allow-list — "
                   f"`lead_tags.notes` will be ignored in a future release. "
-                  f"See ~/.claude/tools/MarketBase/CONVENTIONS.md", file=sys.stderr)
+                  f"See docs/CONVENTIONS.md", file=sys.stderr)
         return
     required, shape = entry
     if required and not has_notes:

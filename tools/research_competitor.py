@@ -82,7 +82,7 @@ def _cached_saleleads(endpoint: str, params: dict, fetch_fn, success_fn):
     return data
 
 
-SALELEADS_CLI = Path.home() / ".claude/tools/saleleads/saleleads_cli.py"
+SALELEADS_CLI = Path(os.environ.get("SALELEADS_CLI") or Path(__file__).resolve().parent / "saleleads_cli.py")   # set SALELEADS_CLI to the real path
 LM_BASE = "https://api.leadmagic.io"
 
 # Keyword passes for senior-exec discovery. Each is a separate Saleleads call.

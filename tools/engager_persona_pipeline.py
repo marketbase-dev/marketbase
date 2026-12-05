@@ -295,7 +295,7 @@ def resolve_leaders(cur, leaders_tag: str | None, leaders_file: str | None) -> l
 def phase1_fetch_engagers(client: str, leaders: list[str], refresh: bool):
     """Per-leader subprocess fetch. On exit 2 (credit-exhausted), abort."""
     print(f"\n── Phase 1: fetch posts + engagers for {len(leaders)} leaders ──")
-    fetcher = os.path.expanduser("~/.claude/tools/MarketBase/engager_pool_fetcher.py")
+    fetcher = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engager_pool_fetcher.py")
     ok = fail = 0
     for i, url in enumerate(leaders, 1):
         print(f"\n[{i}/{len(leaders)}] {url}  (ok={ok} fail={fail})")
@@ -379,7 +379,7 @@ def phase3_refresh_profiles(client: str, db_url: str, engager_tag: str,
     only lose the current batch; the next batch's DB query rebuilds the todo.
     """
     print(f"\n── Phase 3: refresh basic profile (batched) ──")
-    fill = os.path.expanduser("~/.claude/tools/MarketBase/fill_basic_profile.py")
+    fill = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fill_basic_profile.py")
     todo_csv = f"/tmp/engager_persona_pipeline_phase3_todo_{os.getpid()}.csv"
 
     # Snapshot the cutoff at phase start. Anything updated AFTER this is "done
@@ -432,7 +432,7 @@ def phase3_refresh_profiles(client: str, db_url: str, engager_tag: str,
 def phase4_classify(client: str, db_url: str, engager_tag: str):
     """Loop classify.py until all engagers have a persona qualification."""
     print(f"\n── Phase 4: persona classifier ({CLASSIFIER_NAME}@{CLASSIFIER_VERSION}) ──")
-    classify = os.path.expanduser("~/.claude/tools/MarketBase/classify.py")
+    classify = os.path.join(os.path.dirname(os.path.abspath(__file__)), "classify.py")
     for attempt in range(1, 12):
         with db_conn(db_url) as conn, conn.cursor() as cur:
             cur.execute("""
@@ -518,7 +518,7 @@ ORDER BY (
 """.strip()
 
     # Save via marketbase-save-report
-    save = os.path.expanduser("~/.claude/tools/MarketBase/save_report.py")
+    save = os.path.join(os.path.dirname(os.path.abspath(__file__)), "save_report.py")
     rc = subprocess.call([
         "python3", save,
         "--client", client,
@@ -539,7 +539,7 @@ ORDER BY (
         return
 
     # Run
-    run = os.path.expanduser("~/.claude/tools/MarketBase/run_report.py")
+    run = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_report.py")
     cmd = ["python3", run, "--client", client, "--name", report_name,
            "--ran-by", "marketbase-engager-persona-report"]
     if out_csv:
