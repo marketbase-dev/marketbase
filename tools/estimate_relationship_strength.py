@@ -37,10 +37,11 @@ VERSION = "0.1-draft"
 TOOL = f"estimate_relationship_strength@{VERSION}"
 KEY_PREFIX = "relationship_strength:"
 NOW = 2026 * 12 + 12          # open-ended positions end "now"; only used for month arithmetic
-BIG = re.compile(r"(microsoft|google|amazon|ibm|oracle|intel|cisco|meta|facebook|apple|defense forces|idf|"
-                 r"prime minister|tel aviv university|hebrew university|technion|sap|salesforce|check point|"
-                 r"nice|amdocs|teva|8200)", re.I)
-OWN_COMPANIES = re.compile(r"peer5|newthing|spinach", re.I)
+# Employers so large that a shared one says little; the defaults are global, anything region- or client-specific
+# comes in through --large-employers. OWN_COMPANIES matches nothing until --helper-companies names the helper's own.
+BIG = re.compile(r"(microsoft|google|amazon|ibm|oracle|intel|cisco|meta|facebook|apple|salesforce|sap|"
+                 r"armed forces|defense forces|ministry|university|college)", re.I)
+OWN_COMPANIES = re.compile(r"(?!)")
 
 
 # ── pure helpers (tested without a database) ───────────────────────────────────
@@ -303,10 +304,17 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Estimated relationship strength of a helper with each person in their network.")
     ap.add_argument("--client", required=True)
     ap.add_argument("--helper", required=True, help="the helper's LinkedIn URL, exactly as the cached activity call used it")
+    ap.add_argument("--helper-companies", default="", help="regex of the helper's own companies, e.g. 'acme|globex'")
+    ap.add_argument("--large-employers", default="", help="extra regex of employers too large to count as shared context")
     ap.add_argument("--min-score", type=int, default=25)
     ap.add_argument("--top", type=int, default=40)
     ap.add_argument("--write", action="store_true", help="record assertions (default: dry run, table only)")
     a = ap.parse_args()
+    global BIG, OWN_COMPANIES
+    if a.helper_companies:
+        OWN_COMPANIES = re.compile(a.helper_companies, re.I)
+    if a.large_employers:
+        BIG = re.compile(BIG.pattern[:-1] + "|" + a.large_employers + ")", re.I)
     conn = connect(a.client)
     cur = conn.cursor()
     hid, hname, call_id, rows = compute(cur, a.helper)
