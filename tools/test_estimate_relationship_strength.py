@@ -67,8 +67,14 @@ check(s["ers"] == 20 + 25 + 20 + 14 and s["why"], str(s))
 # light company fit
 gl = {"current_company_industry": "Computer Software", "employee_count_range": "201 to 500", "location_country": "Israel"}
 sc, comp, unk = F.light(gl, "founder/CEO", "Co-Founder & CEO")
-check(sc == 98 and not unk, f"founder scores 8 of 10 on gtm, got {sc} {comp}")
+check(sc == 98 and unk == ["entry_motion"], f"founder scores 8 of 10 on gtm, got {sc} {comp}")
 check(F.light({"location_country": "Israel"}, "CRO", "CRO")[0] is None, "two unknowns withhold the score")
-check(F.light({"current_company_industry": "Computer Software", "location_country": "Israel"}, None, "Engineer")[2] == ["size"],
+check(F.light({"current_company_industry": "Computer Software", "location_country": "Israel"}, None, "Engineer")[2] == ["size", "entry_motion"],
       "a missing input is unknown, not zero")
+# self-serve gate: product-led companies are out, an unchecked motion is flagged not passed
+for m in ("self_serve_paid", "free_trial", "freemium"):
+    g = F.light(gl, "founder/CEO", "Co-Founder & CEO", m)
+    check(g[0] == 0 and "gate" in g[1], f"{m} is gated out, got {g}")
+check(F.light(gl, "founder/CEO", "Co-Founder & CEO", "demo_only")[0] == 98, "demo_only passes")
+check("entry_motion" in F.light(gl, "founder/CEO", "Co-Founder & CEO")[2], "unchecked motion is listed as unknown")
 print("ok")
