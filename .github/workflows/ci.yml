@@ -119,6 +119,9 @@ jobs:
       - name: LinkedIn archive importer parses archives
         run: python3 tools/test_import_linkedin_archive.py
 
+      - name: Context file location, staleness and wording
+        run: python3 tools/test_context.py
+
       - name: MoltSets client, queue and title test
         run: python3 tools/test_moltsets.py
 

@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import connect  # noqa: E402
 
-# One folder per instance holds its GTM folder: set MARKETBASE_CONTEXT_ROOT (same setting as rebuild_context.py).
+# One folder per instance holds its GTM folder: set MARKETBASE_CONTEXT_ROOT.
 DRIVE = Path(os.environ.get("MARKETBASE_CONTEXT_ROOT", "."))
 
 SQL = """

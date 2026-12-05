@@ -90,7 +90,19 @@ def main() -> int:
     print(f"applied {applied}, skipped {len(files) - applied}")
     # Machine-readable, so CI can assert the second run is a no-op.
     print(f"MARKETBASE_APPLIED={applied}")
+    _refresh_context(args.instance, force=bool(applied))
     return 0
+
+
+def _refresh_context(instance: str | None, *, force: bool) -> None:
+    """Rebuild the instance's context file when its registry entry names one. Never fails the run."""
+    try:
+        from lib import context, instances
+        t = context.target(instances.resolve(instance))
+        if t.path is not None:
+            print(f"context file: {context.build(t, force=force)}")
+    except Exception as e:
+        print(f"context file: skipped ({e})")
 
 
 def _die(msg: str) -> int:

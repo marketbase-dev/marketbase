@@ -425,6 +425,13 @@ def connect(client: str, *, _skip_identity: bool = False):
         conn.commit()
     except Exception:
         pass          # attribution is never worth failing a connection over
+    # Safety net for every harness: a stale context file is rebuilt the first time any
+    # tool connects to its instance. Silent, once per process, never fails the connection.
+    try:
+        from . import context as _context
+        _context.ensure_current(client)
+    except Exception:
+        pass
     return conn
 
 

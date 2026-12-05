@@ -545,7 +545,7 @@ These skills:
 
 - Live alongside the generic MarketBase skills in the same plugin (`skills/`).
 - Read **only** the client's MarketBase (passed `--client <Name>`).
-- Read per-client classifier configs from `~/.claude/clients/<Client>/classifiers/<name>.yaml` (planned — for now, decision logic lives in the skill itself).
+- Read per-client classifier configs from `classifiers/<name>.yaml` in the instance's own folder (planned — for now, decision logic lives in the skill itself).
 - Compose the generic primitives (`marketbase-tag-lead`, `marketbase-classify`, etc.) rather than re-implementing them.
 
 ## Classifier outputs

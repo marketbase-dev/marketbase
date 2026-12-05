@@ -29,6 +29,12 @@ string into `instances.json`. That file holds names and metadata only.
 
 Offer to run `/marketbase:init --instance <name>` afterward.
 
+## Context file
+
+An instance entry may carry `context_file`, the path of its generated context
+file (see `/marketbase:context`), and `client`, the name its secrets are stored
+under when that differs from the instance name. Neither is a credential.
+
 ## use `<name>`
 
 Set `default_instance`. Confirm the change and remind the user that

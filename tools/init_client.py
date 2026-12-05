@@ -306,6 +306,12 @@ def main():
     for fn in result["skipped"]:
         print(f"    ⏭  already  {fn}")
 
+    # 5. The context file, when the instance's registry entry names one
+    from lib import context as context_file
+    t = context_file.target(client)
+    if t.path is not None:
+        print(f"  context file: {context_file.build(t, force=True)}")
+
     print(f"\n✓ marketbase-{client.lower()} is ready.")
     print(f"  Project ID: {proj.get('id')}")
     print(f"  Conn URL:   stored in Infisical project {client!r}  ({DB_KEY})")

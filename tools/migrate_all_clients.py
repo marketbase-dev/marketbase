@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lib import apply_schema, applied_migrations, MIGRATIONS
+from lib import context as context_file
 
 
 def discover_clients() -> list[str]:
@@ -64,6 +65,11 @@ def main() -> int:
                         print(f"  ✓ applied  {fn}")
                 else:
                     print(f"  ✓ up to date ({len(result['skipped'])} migrations skipped)")
+                # The live schema is part of the context file, so rebuild it after a migration.
+                # force: the file's hash does not cover the live schema. A failure here never fails the run.
+                t = context_file.target(client)
+                if t.path is not None:
+                    print(f"  context file: {context_file.build(t, force=bool(result['applied']))}")
         except Exception as e:
             any_failed = True
             print(f"  ✗ FAILED: {e}")
