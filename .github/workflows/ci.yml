@@ -128,6 +128,9 @@ jobs:
       - name: Unipile paging, cache and secret lookup
         run: python3 tools/test_unipile_paging.py
 
+      - name: Relationship strength and light company fit (no database, no network)
+        run: python3 tools/test_estimate_relationship_strength.py
+
       - name: Referrer inference parsers
         run: python3 tools/test_infer_referrers.py
 
