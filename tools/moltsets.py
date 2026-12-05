@@ -72,12 +72,13 @@ class InsufficientTokens(MoltsetsError):
 # ---------------------------------------------------------------------------------------------- HTTP
 
 def api_key() -> str:
-    """The key from $MOLTSETS_API_KEY, else the house secret store. Never printed or logged."""
+    """The key from $MOLTSETS_API_KEY, else the secret store ($MARKETBASE_SECRETS_DIR). Never printed or logged."""
     key = os.environ.get("MOLTSETS_API_KEY")
     if key:
         return key
-    sys.path.insert(0, str(Path.home() / ".claude" / "tools"))
     try:
+        import lib
+        lib._use_secret_tools()                             # $MARKETBASE_SECRETS_DIR or the plugin layout
         from secret_store import secret                     # noqa: E402
         key = secret("MOLTSETS_API_KEY")
     except Exception as exc:                                # noqa: BLE001
