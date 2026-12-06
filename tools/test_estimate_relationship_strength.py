@@ -96,4 +96,16 @@ check(F.classify_role("Founder & CEO", "", "Acme", "Computer Software") == "foun
 check(F.classify_role("VP Sales", "", "Acme", "Computer Software") == "operator", "operator")
 check(F.category("founder", "gtm_service_provider") == "gtm_service_provider" and F.category("founder", "product_company") == "founder", "service tag")
 check(F.summary([{"category": "investor", "name": "a", "title": "t", "company": "c"}]).count("B. Investors") == 1, "summary")
+# ERS 0.2: institutional-only cap, own-company multiplier, helper labels
+hx = [("peer", 2020 * 12 + 1, 2022 * 12 + 1, "Peer"), ("idf", 2010 * 12, 2013 * 12, "Israel Defense Forces")]
+E.OWN_COMPANIES = E.re.compile("peer", E.re.I)
+cx_army = [("idf", 2010 * 12, 2013 * 12, "Israel Defense Forces")]
+pts, _ = E.shared_context(hx, [], cx_army, [])
+check(pts <= 8, f"army overlap alone is capped at 8, got {pts}")
+pts_own, _ = E.shared_context(hx, [], [("peer", 2020 * 12 + 1, 2022 * 12 + 1, "Peer")], [])
+check(pts_own == 22 * 3 // 2 or pts_own == min(35, (8 + 24 // 4) * 3 // 2), f"own-company overlap counts 1.5x, got {pts_own}")
+E.OWN_COMPANIES = E.re.compile(r"(?!)")
+r = {"ers": 14, "why": ["x"]}
+check(E.apply_label(r, "known")["ers"] == 40 and E.apply_label(r, "weak")["ers"] == 5
+      and E.apply_label(r, "dormant")["ers"] == 25 and E.apply_label(r, None)["ers"] == 14, "labels override")
 print("ok")

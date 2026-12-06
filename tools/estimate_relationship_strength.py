@@ -14,6 +14,11 @@ VERSION.
   shared context (cap 35 for employers, then school and batch on top)
     same employer at the same time    8 + months//4 per employer (max 25); halved for very large employers
     same school, years within 24 months  6;   same YC batch  15;   headline names the helper's companies  +15
+  0.2 changes (from the helper's own answers, 2026-12-06; nine labels, so a structural fix and an override, not a refit)
+    an employer the helper founded or runs counts 1.5x (the person worked for them)
+    shared context that is only institutional (large employer, army, school) and has no interaction is capped at 8
+    --labels FILE: the helper's own known / dormant / weak per person overrides the estimate (known >= 40,
+    dormant >= 25, weak <= 5)
 
 Dry run by default: prints the ranked table. `--write` records one assertion per person at or above --min-score:
 namespace `network`, key `relationship_strength:<helper lead id>`, value = the score, notes = version, components and
@@ -33,7 +38,7 @@ import re
 import sys
 from pathlib import Path
 
-VERSION = "0.1-draft"
+VERSION = "0.2-draft"
 TOOL = f"estimate_relationship_strength@{VERSION}"
 KEY_PREFIX = "relationship_strength:"
 NOW = 2026 * 12 + 12          # open-ended positions end "now"; only used for month arithmetic
@@ -113,6 +118,7 @@ def interaction(c: collections.Counter) -> tuple[int, list[str]]:
 
 def shared_context(hx, he, cx, ce) -> tuple[int, list[str]]:
     pts, why, seen = 0, [], set()
+    institutional = True              # stays True while every shared employer is a large one and no school is a YC batch
     for cn, cs, cend, craw in cx:
         for hn, hs, hend, hraw in hx:
             if cn and hn and (cn == hn or (len(cn) > 3 and (cn in hn or hn in cn))) and cs and hs \
@@ -121,8 +127,12 @@ def shared_context(hx, he, cx, ce) -> tuple[int, list[str]]:
                 if ov >= 6:
                     seen.add((cn, hn))
                     p = min(25, 8 + ov // 4)
+                    if not BIG.search(craw or ""):
+                        institutional = False
                     if BIG.search(craw or ""):
                         p //= 2
+                    elif OWN_COMPANIES.search(craw or ""):
+                        p = min(35, p * 3 // 2)
                     pts += p
                     why.append(f"{craw} {ov} months together")
     sch = 0
@@ -131,12 +141,16 @@ def shared_context(hx, he, cx, ce) -> tuple[int, list[str]]:
             if sn and sn == hn:
                 if "combinator" in sn:
                     if deg and deg == hdeg:
+                        institutional = False
                         sch = max(sch, 15)
                         why.append(deg)
                 elif ss and hs and se and hse and abs(se - hse) <= 24 and sch < 6:
                     sch = 6
                     why.append("same school, same years")
-    return min(pts, 35) + sch, why
+    total = min(pts, 35) + sch
+    if institutional and total:
+        total = min(total, 8)         # a shared army unit or school alone does not make two people close
+    return total, why
 
 
 def score(c: collections.Counter, hx, he, cx, ce, headline: str | None) -> dict:
@@ -146,6 +160,21 @@ def score(c: collections.Counter, hx, he, cx, ce, headline: str | None) -> dict:
         sp = min(35, sp + 15)
         sw.append("headline names the helper's companies")
     return {"ers": min(100, ip + sp), "interaction": ip, "shared": sp, "why": iw + sw}
+
+
+def apply_label(r: dict, label: str | None) -> dict:
+    """The helper's own answer outranks the estimate: known >= 40, dormant (knew them, not in touch) >= 25,
+    weak <= 5. The estimate stays in `ers_estimated`."""
+    if not label:
+        return r
+    r = dict(r, ers_estimated=r["ers"])
+    if label == "known":
+        r["ers"], r["why"] = max(r["ers"], 40), r["why"] + ["helper confirmed they know them"]
+    elif label == "dormant":
+        r["ers"], r["why"] = max(r["ers"], 25), r["why"] + ["helper knows them, not in touch"]
+    elif label == "weak":
+        r["ers"], r["why"] = min(r["ers"], 5), r["why"] + ["helper says they do not know them well"]
+    return r
 
 
 def engagement_counts(activity: dict, reactions_by_post: dict, comments_by_post: dict) -> dict[str, collections.Counter]:
@@ -235,7 +264,7 @@ def load(cur, helper_url: str):
     return hid, hname, call_id, activity, by, cands, idt, sig
 
 
-def compute(cur, helper_url: str):
+def compute(cur, helper_url: str, labels: dict | None = None):
     hid, hname, call_id, activity, by, cands, idt, sig = load(cur, helper_url)
     cnt = engagement_counts(activity, by["reactions"], by["comments"])
     hkind, hp = _signal(sig[hid])
@@ -250,7 +279,7 @@ def compute(cur, helper_url: str):
         keys = toks(url, mu, pid) | idt[lid]
         ckind, cp = _signal(sig[lid])
         cx, ce = (jobs(cp, ckind), schools(cp, ckind)) if cp else ([], [])
-        s = score(counts_for(keys, cnt), hx, he, cx, ce, hl)
+        s = apply_label(score(counts_for(keys, cnt), hx, he, cx, ce, hl), (labels or {}).get(slug(url) or ""))
         gl = sig[lid].get("getleads_person")
         buyer = buyer_role(title or (gl or {}).get("current_title") or hl)
         fit, _, _ = light(gl, buyer, title)
@@ -306,6 +335,7 @@ def main() -> int:
     ap.add_argument("--helper", required=True, help="the helper's LinkedIn URL, exactly as the cached activity call used it")
     ap.add_argument("--helper-companies", default="", help="regex of the helper's own companies, e.g. 'acme|globex'")
     ap.add_argument("--large-employers", default="", help="extra regex of employers too large to count as shared context")
+    ap.add_argument("--labels", default="", help="JSON file {linkedin url or slug: known|dormant|weak} from the helper")
     ap.add_argument("--min-score", type=int, default=25)
     ap.add_argument("--top", type=int, default=40)
     ap.add_argument("--write", action="store_true", help="record assertions (default: dry run, table only)")
@@ -317,7 +347,8 @@ def main() -> int:
         BIG = re.compile(BIG.pattern[:-1] + "|" + a.large_employers + ")", re.I)
     conn = connect(a.client)
     cur = conn.cursor()
-    hid, hname, call_id, rows = compute(cur, a.helper)
+    labels = {(slug(k) or k.lower()): v for k, v in json.load(open(a.labels)).items()} if a.labels else None
+    hid, hname, call_id, rows = compute(cur, a.helper, labels)
     print(f"helper: {hname} ({hid})")
     render(rows, a.min_score, a.top)
     if a.write:
