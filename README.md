@@ -149,6 +149,7 @@ point of this project, and that applies to our own data too.
 | `source-types` | Canonical taxonomy of GTM lead-discovery methods | Planned |
 | `disqualifier-rules` | Reusable exclusion rules (competitors, out of geo, vendor employees) | Planned |
 | `campaign-taxonomy` | Naming conventions and status models for outbound campaigns | Planned |
+| [People Data Labs company dataset](https://www.peopledatalabs.com/data-lab/dataset/company-dataset) | Third-party company reference data (size, website, HQ country), loaded locally into `pdl_companies` by `tools/pdl_company_ingest.py` (migration 115). The data is not in this repository. PDL publishes the free dataset under CC BY 4.0 (credit People Data Labs if you share it); `--matching-only` loads just the rows for companies you already hold. | Loader ready |
 
 Contributions welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 

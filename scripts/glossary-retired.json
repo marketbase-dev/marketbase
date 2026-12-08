@@ -50,6 +50,11 @@
     "retired": "2026-10-30"
   },
   {
+    "pattern": "\\bzero[- ]peek\\b",
+    "use_instead": "unmonitorable (flagged by a peek) or unreached (never scanned)",
+    "retired": "2026-12-08"
+  },
+  {
     "pattern": "\\bkick_connection_send\\b",
     "use_instead": "`kick_connection_worker` (the function that exists)",
     "retired": "2026-10-17"
