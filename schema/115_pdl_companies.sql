@@ -36,7 +36,7 @@ COMMENT ON TABLE pdl_companies IS
 
 -- The link from a MarketBase company to its PDL record. Set by the loader only when EXACTLY ONE PDL row matches the
 -- company's LinkedIn slug (preferred) or website domain; ambiguous matches stay null and are counted in the loader report.
-ALTER TABLE companies ADD COLUMN IF NOT EXISTS pdl_id text REFERENCES pdl_companies (pdl_id) ON DELETE SET NULL;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS pdl_id text REFERENCES pdl_companies (pdl_id);
 CREATE INDEX IF NOT EXISTS companies_pdl_id_idx ON companies (pdl_id) WHERE pdl_id IS NOT NULL;
 
 CREATE OR REPLACE VIEW v_company_pdl AS
