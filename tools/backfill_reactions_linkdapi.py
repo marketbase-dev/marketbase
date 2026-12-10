@@ -106,13 +106,9 @@ def main():
                   f"(urn={activity_id})", flush=True)
             if not reactors:
                 continue
-            # Rewrite this post's reaction rows in one transaction (idempotent).
+            # Add the reactions this post is missing; stored rows are never deleted (insert_engagement skips them).
             wconn = er._fresh_conn(db_url)
             try:
-                with wconn.cursor() as cur:
-                    cur.execute("DELETE FROM post_engagements WHERE post_id=%s AND engagement_type='reaction'",
-                                (post_uuid,))
-                wconn.commit()
                 n = 0
                 for person in reactors:
                     for attempt in (1, 2):
@@ -120,10 +116,9 @@ def main():
                             with wconn.cursor() as cur:
                                 lead_uuid = er.upsert_lead_from_engagement(cur, person)
                                 if lead_uuid:
-                                    er.insert_engagement(cur, post_uuid, lead_uuid, "reaction",
-                                                         person.get("reaction_type"), None, person)
+                                    n += er.insert_engagement(cur, post_uuid, lead_uuid, "reaction",
+                                                              person.get("reaction_type"), None, person)
                                     er.insert_lead_source_engager(cur, lead_uuid, label, person)
-                                    n += 1
                             wconn.commit()
                             break
                         except Exception as e:

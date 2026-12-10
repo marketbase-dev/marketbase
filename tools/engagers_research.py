@@ -591,12 +591,7 @@ def upsert_lead_from_engagement(cur, person: dict) -> str | None:
     return cur.fetchone()[0]
 
 
-def insert_engagement(cur, post_uuid: str, lead_uuid: str, etype: str,
-                      reaction_type: str | None, comment_text: str | None, raw: dict):
-    cur.execute("""
-        INSERT INTO post_engagements (post_id, lead_id, engagement_type, reaction_type, comment_text, raw_data)
-        VALUES (%s, %s, %s, %s, %s, %s::jsonb)
-    """, (post_uuid, lead_uuid, etype, reaction_type, comment_text, json.dumps(raw)))
+from engagements import insert_engagement  # noqa: E402  (re-exported: callers import it from here)
 
 
 def insert_lead_source_engager(cur, lead_uuid: str, source_label: str, raw: dict):
