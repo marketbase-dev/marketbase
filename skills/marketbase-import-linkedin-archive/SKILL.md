@@ -51,7 +51,7 @@ Options: `--skip connections` (or any of `messages invitations posts comments re
 `--only` runs just those; `--operator "<name>"` picks the LinkedIn operator when there are several;
 `--create-operator "<name>"` adds an inactive one when the instance has none (a member who never connected
 Unipile); `--owner-url <profile URL>` names the member when the archive does not show it;
-`--include-recent` (below); `--no-supersede` and `--no-create-leads` (below); `--json` also prints the counts as JSON.
+`--include-recent` (below); `--place-pending` (below); `--no-supersede` and `--no-create-leads` (below); `--json` also prints the counts as JSON.
 
 Always run the plan first and read it. `--plan` opens the database read-only, so it cannot write.
 
@@ -63,7 +63,7 @@ Always run the plan first and read it. `--plan` opens the database read-only, so
 | `messages.csv` | `lead_conversations` + `lead_messages` | 1:1 chats, matched by profile URL (or member id) to a lead; a person who is not a lead yet is made one first (below). Drafts, the SPAM folder, group chats and chats with no profile URL are counted, not imported. No `they:replied` tag is applied: it is history. |
 | `Invitations.csv` | `lead_touches` (`linkedin`, `invitation_sent` / `invitation_received`) | The note is kept in `subject` and `raw`. `Sent At` has minute precision and no zone; it is read as UTC. An invitee who is not a lead yet is made one first (below). |
 | `Shares.csv` | `posts` (`poster_lead_id` = the member) | Skips a post already stored (same post number, or same text on the same day). |
-| `Comments.csv`, `Reactions.csv` | `lead_touches` (outbound `comment` / `reaction`, on the post author's lead) | The same shape `sync_operator_linkedin.py made` writes. The author is read from `posts`; an engagement on a post that is not stored cannot be placed and is counted. |
+| `Comments.csv`, `Reactions.csv` | `lead_touches` (outbound `comment` / `reaction`, on the post author's lead) | The same shape `sync_operator_linkedin.py made` writes. The author is read from `posts`. An engagement whose author is not known yet is kept in `post_engagements` (below). |
 | `Company Follows`, `Endorsement_*`, `Positions`, `Skills`, `Rich_Media`, and similar | nothing | Listed as "read, not imported". No table fits them yet. |
 | anything else | nothing | Listed as unknown files and ignored. |
 
@@ -73,6 +73,25 @@ row per subject, namespace and key, so a later run **supersedes** the older row 
 `removed_at`, `removed_by` and `removed_reason` (by id, rowcount asserted) and stays as history. The row is
 only a "last run" bookmark; the full counts are in each run's evidence row. `--no-supersede` refuses instead
 (the run says so and carries on).
+
+## Comments and reactions on posts the instance has not stored
+
+The archive gives the post's link, not its author, so an engagement on a post that is not stored (or whose
+author is not a lead) cannot become a touch yet. It is kept instead: a `post_engagements` row of the member on
+that post (`raw_data._source` = `linkedin_archive`), on a **placeholder post** when the post is not stored. A
+placeholder holds the post's key and its own link only (no author, text or date; `last_scraped_at` empty;
+`raw_data._placeholder` = true). Nothing is fetched to fill it.
+
+Every tool that stores posts fills a stored row's blank fields, so the first one that reads the post fills the
+placeholder in place (`post_identity` also finds a placeholder keyed by the post's content id and moves it to the
+activity id). Then turn the kept engagements whose author is now a lead into touches; it needs no archive:
+
+```bash
+python3 tools/import_linkedin_archive.py --client "<instance>" --place-pending            # plan
+python3 tools/import_linkedin_archive.py --client "<instance>" --place-pending --execute  # write
+```
+
+It writes the same touch an archive run writes for a post it can place, so a rerun of either adds nothing.
 
 ## People who are not leads yet
 
@@ -106,6 +125,8 @@ import the newer ones anyway (an instance with no Unipile sync needs nothing: it
 SELECT source_label, count(*) FROM lead_sources WHERE source_type = 'founder_network_export' GROUP BY 1;
 SELECT disposition, count(*) FROM lead_touches WHERE source LIKE 'linkedin_archive:%' GROUP BY 1;
 SELECT count(*) FROM lead_messages WHERE provider_message_id LIKE 'archive:%';
+SELECT engagement_type, count(*) FROM post_engagements WHERE raw_data->>'_source' = 'linkedin_archive' GROUP BY 1;  -- kept
+SELECT count(*) FROM posts WHERE (raw_data->>'_placeholder')::boolean AND poster_linkedin_url IS NULL;            -- not filled yet
 ```
 
 ## The one prompt

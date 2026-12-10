@@ -18,7 +18,9 @@ directory, works out which files are present, and imports what has a home:
   Comments.csv,
   Reactions.csv    -> lead_touches, the same shape sync_operator_linkedin.py `made` writes (outbound, comment |
                       reaction, on the post author's lead), skipping what Unipile already stored. The post's
-                      author is read from `posts`; an engagement on a post that is not stored is counted.
+                      author is read from `posts`. An engagement whose author is not known yet (the post is not
+                      stored, or its author is not a lead) is kept as a post_engagements row of the member, on a
+                      placeholder post when the post is not stored; --place-pending places it later.
 
 Everything else is listed as "read, not imported" (a known file with no home yet) or "unknown" (ignored).
 
@@ -30,6 +32,7 @@ the moment for an engagement). Nothing printed contains message text, names or p
   python3 import_linkedin_archive.py --client "Northwind" --archive ~/Downloads/Basic_LinkedInDataExport_12-02-2026.zip.zip
   python3 import_linkedin_archive.py --client "Northwind" --archive <installment 1> --archive <installment 2> --execute
   python3 import_linkedin_archive.py --client "Northwind" --archive <zip> --execute --skip connections
+  python3 import_linkedin_archive.py --client "Northwind" --place-pending --execute     # no archive needed
 
 The run is recorded as one `assertions` row, namespace 'harvest', key 'linkedin_archive' (an observation on the
 member's lead, evidence = an enrichment_calls row of the run's counts). uq_assertions_active allows one active
@@ -806,7 +809,16 @@ def stage_posts(cur, conn, cont, owner_lead, owner_url, owner_name, adate, execu
         cur.execute("""INSERT INTO posts (post_urn, post_url, poster_name, poster_linkedin_url, poster_lead_id, posted_at,
                                           post_text, post_type, raw_data)
                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
-                       ON CONFLICT (post_urn) DO NOTHING""",
+                       ON CONFLICT (post_urn) DO UPDATE SET
+                           poster_name = COALESCE(posts.poster_name, EXCLUDED.poster_name),
+                           poster_linkedin_url = COALESCE(posts.poster_linkedin_url, EXCLUDED.poster_linkedin_url),
+                           poster_lead_id = EXCLUDED.poster_lead_id,
+                           posted_at = COALESCE(posts.posted_at, EXCLUDED.posted_at),
+                           post_text = COALESCE(NULLIF(posts.post_text, ''), EXCLUDED.post_text),
+                           post_type = COALESCE(posts.post_type, EXCLUDED.post_type),
+                           raw_data = EXCLUDED.raw_data
+                       WHERE posts.poster_lead_id IS NULL AND posts.poster_company_id IS NULL
+                         AND posts.poster_linkedin_url IS NULL""",
                     (urn, url, owner_name, owner_url, owner_lead, when, text or None,
                      "original" if nt else "repost", json.dumps(raw)))
         if cur.rowcount != 1:
@@ -819,23 +831,35 @@ def stage_posts(cur, conn, cont, owner_lead, owner_url, owner_name, adate, execu
 
 
 def post_index(cur, numbers: set) -> dict:
-    """{post number: (poster lead id, post text)} for the stored posts these numbers name."""
+    """{post number: (poster lead id, poster profile URL, post text, post row id)} for the stored posts these
+    numbers name. A placeholder post (below) is in it with no poster."""
     out = {}
     nums = sorted(numbers)
     if not nums:
         return out
-    cur.execute("""SELECT post_urn, share_urn, post_url, poster_lead_id, poster_linkedin_url, post_text FROM posts
+    cur.execute("""SELECT post_urn, share_urn, post_url, poster_lead_id, poster_linkedin_url, post_text, id FROM posts
                     WHERE substring(post_urn from '[0-9]+$') = ANY(%s)
                        OR regexp_replace(coalesce(share_urn, ''), '[^0-9]', '', 'g') = ANY(%s)""", (nums, nums))
-    for urn, share, url, lead, li, text in cur.fetchall():
+    for urn, share, url, lead, li, text, pid in cur.fetchall():
         key = [re.findall(r"\d{15,}$", urn or ""), re.findall(r"\d{15,}", share or "")]
         for n in {x for g in key for x in g} & numbers:
-            out[n] = (lead, li, text)
+            out[n] = (lead, li or None, text, pid)
     return out
 
 
-def stage_engagements(cur, conn, cont, kind, op, owner_lead, adate, execute, T, extra):
-    """Comments (kind 'comment') and Reactions (kind 'reaction') the member made on other people's posts."""
+# An engagement whose post's author is not known yet (the post is not stored, or its author is not a lead) is
+# kept as a post_engagements row of the member on that post, so nothing in the archive is lost. When the post is
+# not stored, a placeholder `posts` row is made for it: its key and its own link, nothing else (no poster, no
+# text, no date, last_scraped_at NULL), and raw_data {"_source": "linkedin_archive", "_placeholder": true}. Every
+# writer of posts fills a blank field of a stored row, so the first tool that reads the post fills the
+# placeholder in place (post_identity also finds one keyed by the post's content id and moves it to the activity
+# id). --place-pending then turns the kept engagements whose author is now a lead into lead_touches, the same
+# rows an archive run writes for a post it can place, so a rerun of either adds nothing.
+PENDING = "linkedin_archive"          # post_engagements.raw_data->>'_source' of an engagement kept for placing later
+
+
+def engagement_items(cont, kind, T) -> list[dict]:
+    """The member's comments (kind 'comment') or reactions ('reaction') in the archive, one dict each."""
     rows, cols = cont.tables["comments" if kind == "comment" else "reactions"]
     T[f"{kind}s in file"] = len(rows)
     items = []
@@ -844,14 +868,32 @@ def stage_engagements(cur, conn, cont, kind, op, owner_lead, adate, execute, T, 
         link = field(r, cols, "link")
         if kind == "comment":
             number, cid = comment_ids(link)
+            value = r.get(cols["text"], "") if cols.get("text") else ""
         else:
             ref = post_ref(link)
-            number, cid = (ref[1] if ref else None), None
+            number, cid, value = (ref[1] if ref else None), None, field(r, cols, "type") or None
         if not number or when is None:
             T[f"{kind}s with no post link or time (skipped)"] += 1
             continue
-        items.append((number, cid, when, r, link))
-    index = post_index(cur, {i[0] for i in items})
+        m = re.search(r"(activity|ugcPost|share):" + number, unquote(unquote(link)))
+        items.append({"number": number, "label": m.group(1) if m else "activity", "cid": cid, "when": when,
+                      "link": link, "value": value})
+    return items
+
+
+def engagement_ext(kind, it, op_name) -> str:
+    """The id of the member's engagement, shared by its lead_touches row and its kept post_engagements row."""
+    if it.get("ext"):
+        return it["ext"]
+    if kind == "reaction":
+        return f"{it['number']}|{op_name}"
+    return it["cid"] or sha(it["number"], it["when"].isoformat(), it["value"] or "")
+
+
+def place_engagements(cur, conn, kind, items, op_name, owner_lead, adate, execute, T, extra, keep: bool):
+    """Write a lead_touches row on the post author's lead for each engagement whose author is a lead. The
+    others are kept as post_engagements rows when `keep` (an archive run), else counted (--place-pending)."""
+    index = post_index(cur, {i["number"] for i in items})
     leads_by_url = resolve_leads(cur, {v[1] for v in index.values() if v[0] is None and v[1]})
     live = {}
     lids = {v[0] for v in index.values() if v[0]}
@@ -861,42 +903,64 @@ def stage_engagements(cur, conn, cont, kind, op, owner_lead, adate, execute, T, 
     uni = f"unipile:linkedin_{kind}_made"
     uni_ids = existing_external_ids(cur, uni)
     uni_posts = {x.split("|")[0] for x in uni_ids} if kind == "reaction" else set()
+    uni_by_post = collections.defaultdict(list)
     if kind == "comment":
         cur.execute("""SELECT raw->>'post', touched_at FROM lead_touches WHERE source = %s""", (uni,))
-        uni_by_post = collections.defaultdict(list)
         for p, t in cur.fetchall():
             uni_by_post[p].append(t)
     src = f"linkedin_archive:{kind}_made"
     have = existing_external_ids(cur, src)
-    mark = None if extra.get("include_recent") else unipile_watermark(cur, op, kind)
+    cur.execute("""SELECT raw_data->>'ext' FROM post_engagements
+                    WHERE lead_id = %s AND engagement_type = %s AND raw_data->>'_source' = %s""",
+                (owner_lead, kind, PENDING))
+    kept = {r[0] for r in cur.fetchall()}
+    placeholders = {}                     # post number -> the placeholder made in this run (None in a plan)
     new = 0
-    for number, cid, when, r, link in items:
-        if mark is not None and when > mark:
+    for it in items:
+        number, when = it["number"], it["when"]
+        if extra.get("mark") is not None and when > extra["mark"]:
             T[f"{kind}s newer than the last Unipile sync (left for it)"] += 1
             continue
         info = index.get(number)
-        if info is None:
-            T[f"{kind}s on posts that are not stored (author unknown, not imported)"] += 1
-            continue
-        lead = live.get(info[0]) if info[0] else leads_by_url.get(normalize_linkedin_url(info[1])) if info[1] else None
-        if lead is None:
-            T[f"{kind}s on posts whose author is not a lead (not imported)"] += 1
-            continue
-        if lead == owner_lead:
+        lead = None
+        if info is not None:
+            lead = live.get(info[0]) if info[0] else leads_by_url.get(normalize_linkedin_url(info[1])) if info[1] else None
+        if lead is not None and lead == owner_lead:
             T[f"{kind}s on the member's own posts (skipped)"] += 1
             continue
-        if kind == "reaction":
-            if number in uni_posts:
-                T["reactions already stored (from Unipile)"] += 1
-                continue
-            ext = f"{number}|{op['name']}"
-        else:
-            if (cid and cid in uni_ids) or any(abs(t - when) <= timedelta(seconds=90) for t in uni_by_post.get(number, [])):
-                T["comments already stored (from Unipile)"] += 1
-                continue
-            ext = cid or sha(number, when.isoformat(), r.get(cols["text"], "") if cols.get("text") else "")
+        if kind == "reaction" and number in uni_posts:
+            T["reactions already stored (from Unipile)"] += 1
+            continue
+        if kind == "comment" and ((it["cid"] and it["cid"] in uni_ids)
+                                  or any(abs(t - when) <= timedelta(seconds=90) for t in uni_by_post.get(number, []))):
+            T["comments already stored (from Unipile)"] += 1
+            continue
+        ext = engagement_ext(kind, it, op_name)
         if ext in have:
             T[f"{kind}s already imported"] += 1
+            continue
+        if lead is None:
+            why = "post not stored" if info is None else "post's author unknown or not a lead"
+            if not keep:
+                T[f"{kind}s still waiting ({why})"] += 1
+                continue
+            if ext in kept:
+                T[f"{kind}s already kept, waiting ({why})"] += 1
+                continue
+            post_id = info[3] if info is not None else None
+            if post_id is None:
+                if number not in placeholders:
+                    T["placeholder posts new"] += 1
+                    placeholders[number] = make_placeholder(cur, it, adate) if execute else None
+                post_id = placeholders[number]
+            kept.add(ext)
+            if execute and not keep_engagement(cur, kind, post_id, owner_lead, it, ext, op_name, adate):
+                T[f"{kind}s already stored on the post by another tool"] += 1
+                continue
+            new += 1
+            T[f"{kind}s kept on the post for later ({why})"] += 1
+            if execute and new % 500 == 0:
+                conn.commit()
             continue
         have.add(ext)
         new += 1
@@ -904,20 +968,77 @@ def stage_engagements(cur, conn, cont, kind, op, owner_lead, adate, execute, T, 
         if not execute:
             continue
         subject = " ".join((info[2] or "").split())[:120] or None
-        raw = {"post": number, "post_url": link, "_source": TOOL, "archive_date": adate.isoformat(),
+        raw = {"post": number, "post_url": it["link"], "_source": TOOL, "archive_date": adate,
                "date_basis": "archive Date, read as UTC"}
         if kind == "reaction":
-            raw["value"] = field(r, cols, "type") or None
+            raw["value"] = it["value"]
         else:
-            raw["comment"] = {"id": cid, "message": r.get(cols["text"], "") if cols.get("text") else "", "date": when.isoformat()}
-        n = touch_insert(cur, lead, when, op["name"], "outbound", kind, subject, src, ext, raw)
+            raw["comment"] = {"id": it["cid"], "message": it["value"] or "", "date": when.isoformat()}
+        n = touch_insert(cur, lead, when, op_name, "outbound", kind, subject, src, ext, raw)
         if n != 1:
             raise RuntimeError(f"expected 1 {kind} touch, wrote {n}")
         if new % 500 == 0:
             conn.commit()
     if execute:
         conn.commit()
-    T["_new"] = new
+    return new
+
+
+def make_placeholder(cur, it, adate) -> str:
+    """The placeholder posts row for a post the instance has not stored: its key and its own link only."""
+    urn = f"urn:li:{it['label']}:{it['number']}"
+    cur.execute("""INSERT INTO posts (post_urn, post_url, raw_data) VALUES (%s, %s, %s::jsonb)
+                   ON CONFLICT (post_urn) DO NOTHING RETURNING id""",
+                (urn, "https://www.linkedin.com/feed/update/" + urn,
+                 json.dumps({"_source": PENDING, "_placeholder": True, "_tool": TOOL, "archive_date": adate})))
+    row = cur.fetchone()
+    if row is None:
+        raise RuntimeError(f"placeholder {urn}: a post with this key exists but was not found by its number")
+    return row[0]
+
+
+def keep_engagement(cur, kind, post_id, owner_lead, it, ext, op_name, adate) -> int:
+    """The member's engagement as a post_engagements row, with what --place-pending needs to place it later.
+    0 when the member's reaction to this post is already stored (uq_post_engagements_reaction)."""
+    raw = {"_source": PENDING, "_tool": TOOL, "ext": ext, "post": it["number"], "label": it["label"],
+           "comment_id": it["cid"], "link": it["link"], "operator": op_name, "archive_date": adate,
+           "date_basis": "archive Date, read as UTC"}
+    cur.execute("""INSERT INTO post_engagements (post_id, lead_id, engagement_type, reaction_type, comment_text,
+                                                 created_at_linkedin, raw_data)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb) ON CONFLICT DO NOTHING""",
+                (post_id, owner_lead, kind, it["value"] if kind == "reaction" else None,
+                 it["value"] if kind == "comment" else None, it["when"], json.dumps(raw)))
+    if cur.rowcount not in (0, 1):
+        raise RuntimeError(f"expected at most 1 {kind} engagement, wrote {cur.rowcount}")
+    return cur.rowcount
+
+
+def stage_engagements(cur, conn, cont, kind, op, owner_lead, adate, execute, T, extra):
+    """Comments (kind 'comment') and Reactions (kind 'reaction') the member made on other people's posts."""
+    items = engagement_items(cont, kind, T)
+    mark = None if extra.get("include_recent") else unipile_watermark(cur, op, kind)
+    T["_new"] = place_engagements(cur, conn, kind, items, op["name"], owner_lead, adate.isoformat(), execute, T,
+                                  {"mark": mark}, keep=True)
+
+
+def place_pending(conn, execute) -> dict:
+    """--place-pending: the kept engagements whose post's author is now a lead become lead_touches."""
+    cur = conn.cursor()
+    cur.execute("""SELECT COALESCE(l.merged_into, pe.lead_id), pe.engagement_type::text, pe.created_at_linkedin,
+                          pe.reaction_type, pe.comment_text, pe.raw_data
+                     FROM post_engagements pe JOIN leads l ON l.id = pe.lead_id
+                    WHERE pe.raw_data->>'_source' = %s AND pe.raw_data ? 'ext'""", (PENDING,))
+    groups = collections.defaultdict(list)
+    for owner, kind, when, reaction, comment, raw in cur.fetchall():
+        groups[(owner, kind, raw.get("operator"), raw.get("archive_date"))].append(
+            {"number": raw["post"], "label": raw.get("label"), "cid": raw.get("comment_id"), "when": when,
+             "link": raw.get("link"), "value": reaction if kind == "reaction" else comment, "ext": raw["ext"]})
+    out = {}
+    for (owner, kind, op_name, adate), items in sorted(groups.items(), key=lambda g: (str(g[0][0]), g[0][1])):
+        T = collections.Counter({f"{kind}s kept": len(items)})
+        new = place_engagements(cur, conn, kind, items, op_name, owner, adate, execute, T, {}, keep=False)
+        out[f"{kind}s ({adate})"] = dict(T, **{("touches added" if execute else "touches would add"): new})
+    return out
 
 
 # -- the run record ------------------------------------------------------------------------------------
@@ -1093,7 +1214,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  epilog="Default is --plan: counts only, nothing written. Counts only are ever printed.")
     ap.add_argument("--client", required=True, help="the MarketBase instance")
-    ap.add_argument("--archive", action="append", required=True, type=Path,
+    ap.add_argument("--archive", action="append", default=[], type=Path,
                     help="the archive zip (or extracted directory); repeat for installment 1 and 2")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--plan", action="store_true", help="counts only, nothing written (the default)")
@@ -1114,8 +1235,13 @@ def main() -> int:
     ap.add_argument("--create-leads", action=argparse.BooleanOptionalAction, default=True,
                     help="make a lead of every person in messages.csv and Invitations.csv who is not one yet (default on; "
                          "a plan counts them, --execute writes them; --no-create-leads leaves those rows out)")
+    ap.add_argument("--place-pending", action="store_true",
+                    help="turn the kept comments and reactions whose post's author is now a lead into lead_touches "
+                         "(after the archives, if any are given; needs no archive)")
     ap.add_argument("--json", action="store_true", help="also print the counts as JSON")
     args = ap.parse_args()
+    if not args.archive and not args.place_pending:
+        ap.error("give --archive, --place-pending, or both")
     if args.supersede_previous and args.no_supersede:
         ap.error("--supersede-previous and --no-supersede contradict each other")
     for p in args.archive:
@@ -1128,6 +1254,16 @@ def main() -> int:
     for p in args.archive:
         results.append(run_archive(conn, p, args, {}))
         render(results[-1], args.execute)
+    if args.place_pending:
+        pend = place_pending(conn, args.execute)
+        results.append({"place_pending": pend})
+        print(f"\n== kept engagements  [{'EXECUTE' if args.execute else 'PLAN (nothing written)'}]")
+        if not pend:
+            print("   none kept")
+        for group, t in pend.items():
+            print(f"-- {group}")
+            for k, v in t.items():
+                print(f"   {k}: {v}")
     if not args.execute:
         conn.rollback()
     if args.json:
