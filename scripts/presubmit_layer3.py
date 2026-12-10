@@ -113,21 +113,24 @@ changes. Do not invent findings to seem useful; a false block costs a human \
 their time and teaches them to pass --no-verify."""
 
 
-# Placeholder companies, and test people named after them ("Dana Acme", "casey-northwind"). A finding that
-# names nothing else is dropped after the model answers: the prompt already says these are synthetic, and
-# the model still blocked on them (2026-12-10, a long-standing --client "Northwind" example). The filter
-# needs a placeholder in the hint AND no other capitalised word, so a real name next to one still blocks.
-PLACEHOLDER_COMPANIES = ("Acme", "Northwind", "Contoso", "Fabrikam", "Globex", "Initech", "Example Corp", "Foo")
-_PLACEHOLDER = re.compile(r"\b(?:" + "|".join(re.escape(c) for c in PLACEHOLDER_COMPANIES) + r")\b", re.I)
-_PLACEHOLDER_PERSON = re.compile(r"\b[A-Za-z]+[ _-](?:" + "|".join(re.escape(c) for c in PLACEHOLDER_COMPANIES) + r")\b", re.I)
+# A finding is dropped after the model answers only when EVERY word in it is a placeholder company, an invented
+# test person's first name, or a fixed code word, and at least one placeholder company is there. The model blocked
+# a long-standing --client "Northwind" example and the fixture "Dana Acme" (2026-12-10) even with the prompt saying
+# placeholders are synthetic. Any other word, in any case and of any length ("datarails", "ZN", "Yossi"), keeps the
+# finding, so a real name next to a placeholder still blocks. Add to these sets only on purpose.
+PLACEHOLDER_COMPANIES = frozenset({"acme", "northwind", "contoso", "fabrikam", "globex", "initech", "foo"})
+TEST_FIRST_NAMES = frozenset({"dana", "casey"})          # the fixtures' invented people
+CODE_WORDS = frozenset({"python", "python3", "py", "client", "import", "linkedin", "archive", "in", "www", "https",
+                        "com", "example", "corp", "test", "fixture", "the", "a", "an", "and", "at", "of", "or"})
 
 
 def only_placeholders(hint: str) -> bool:
-    """True when a finding's text names a placeholder and nothing that could be a real name."""
-    if not _PLACEHOLDER.search(hint or ""):
+    """True when every word of a finding's text is a placeholder, a test first name or a code word, and a
+    placeholder company is among them."""
+    words = [w.lower() for w in re.findall(r"[A-Za-z0-9]+", hint or "")]
+    if not words or not PLACEHOLDER_COMPANIES & set(words):
         return False
-    rest = _PLACEHOLDER.sub(" ", _PLACEHOLDER_PERSON.sub(" ", hint))
-    return not re.search(r"\b[A-Z][a-zA-Z]{2,}", rest)
+    return all(w in PLACEHOLDER_COMPANIES or w in TEST_FIRST_NAMES or w in CODE_WORDS for w in words)
 
 
 def _watchlist() -> str:
