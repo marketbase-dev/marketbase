@@ -126,7 +126,7 @@ def run(conn) -> tuple[int, list[str]]:
     state, _ = attempt(rx, (orig[0], lead, "repost", None))
     check("a plain repost is recorded as a 'repost' engagement", state is None, state)
     # ── a refetch adds what is missing and never rewrites a stored engagement ──
-    import engagers_research as er
+    import engagements as er
     n = 7400000000000099001
     post = attempt(ins, (f"urn:li:activity:{n}", f"{FEED}urn:li:activity:{n}"))[1][0]
     cur.execute("""INSERT INTO post_engagements (post_id, lead_id, engagement_type, reaction_type, comment_text, raw_data)
