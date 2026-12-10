@@ -127,7 +127,7 @@ CODE_WORDS = frozenset({"python", "python3", "py", "client", "import", "linkedin
 def only_placeholders(hint: str) -> bool:
     """True when every word of a finding's text is a placeholder, a test first name or a code word, and a
     placeholder company is among them."""
-    words = [w.lower() for w in re.findall(r"[A-Za-z0-9]+", hint or "")]
+    words = [w.lower() for w in re.findall(r"[^\W_]+", hint or "")]   # Unicode letters: a Hebrew or Cyrillic name is a word too
     if not words or not PLACEHOLDER_COMPANIES & set(words):
         return False
     return all(w in PLACEHOLDER_COMPANIES or w in TEST_FIRST_NAMES or w in CODE_WORDS for w in words)

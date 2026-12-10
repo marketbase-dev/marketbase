@@ -18,7 +18,8 @@ KEEP = ["Zentrova Acme",                        # a name in front of a placehold
         "Morty-Northwind",                      # a first name that is not a fixture's
         "Acme Halvorsen", "Pine Harbor Acme", "Tom Ulrich at Acme",
         "Jane Smith at Northwind", "Jane Doe at Acme",
-        "zentrova tips", "John Smith", ""]
+        "zentrova tips", "John Smith", "",
+        "Acme שלום", "Dana Acme Ромашка", "Acme 東京", "Acme Éé"]   # non-Latin letters are words too
 
 wrong = [h for h in DROP if not only_placeholders(h)] + [h for h in KEEP if only_placeholders(h)]
 if wrong:
