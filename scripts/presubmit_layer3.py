@@ -81,7 +81,12 @@ name for its own database) and its product names
 - the communities the consultancy itself runs (NYC GTM, TLV GTM, Link GTM): \
 they are the owner's own, not clients
 - obviously synthetic placeholders: Acme, Foo, Northwind, Contoso, Example Corp, \
-<Client>, {client}
+<Client>, {client} -- in ANY use: as a company, as a `--client` or instance name \
+in a command example, inside an identifier, URL or LinkedIn slug \
+(casey-northwind), or as the surname of a test person
+- invented test people, above all a first name joined to a placeholder company: \
+"Dana Acme", "Casey Northwind", "Jane Doe", "John Smith". A person named after a \
+placeholder company is synthetic by construction, never a real individual
 - generic industry words, job titles, technology terms
 - a company name that is also an ordinary English word used AS that ordinary \
 word (e.g. "adaptive" in "adaptive threshold", "push" in "push the branch")
@@ -106,6 +111,23 @@ text, at most 8>", "why": "<one short sentence>"}]}
 An empty findings list with verdict "clean" is the expected answer for most \
 changes. Do not invent findings to seem useful; a false block costs a human \
 their time and teaches them to pass --no-verify."""
+
+
+# Placeholder companies, and test people named after them ("Dana Acme", "casey-northwind"). A finding that
+# names nothing else is dropped after the model answers: the prompt already says these are synthetic, and
+# the model still blocked on them (2026-12-10, a long-standing --client "Northwind" example). The filter
+# needs a placeholder in the hint AND no other capitalised word, so a real name next to one still blocks.
+PLACEHOLDER_COMPANIES = ("Acme", "Northwind", "Contoso", "Fabrikam", "Globex", "Initech", "Example Corp", "Foo")
+_PLACEHOLDER = re.compile(r"\b(?:" + "|".join(re.escape(c) for c in PLACEHOLDER_COMPANIES) + r")\b", re.I)
+_PLACEHOLDER_PERSON = re.compile(r"\b[A-Za-z]+[ _-](?:" + "|".join(re.escape(c) for c in PLACEHOLDER_COMPANIES) + r")\b", re.I)
+
+
+def only_placeholders(hint: str) -> bool:
+    """True when a finding's text names a placeholder and nothing that could be a real name."""
+    if not _PLACEHOLDER.search(hint or ""):
+        return False
+    rest = _PLACEHOLDER.sub(" ", _PLACEHOLDER_PERSON.sub(" ", hint))
+    return not re.search(r"\b[A-Z][a-zA-Z]{2,}", rest)
 
 
 def _watchlist() -> str:
@@ -244,7 +266,7 @@ def main() -> int:
     except json.JSONDecodeError:
         return _unavailable("model returned unparseable JSON")
 
-    findings = out.get("findings") or []
+    findings = [f for f in (out.get("findings") or []) if not only_placeholders(f.get("line_hint") or "")]
     if out.get("verdict") != "block" or not findings:
         print(f"Layer 3 (model pass, {MODEL}): clean.")
         return 0

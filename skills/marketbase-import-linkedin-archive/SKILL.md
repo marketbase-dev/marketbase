@@ -83,8 +83,10 @@ placeholder holds the post's key and its own link only (no author, text or date;
 `raw_data._placeholder` = true). Nothing is fetched to fill it.
 
 Every tool that stores posts fills a stored row's blank fields, so the first one that reads the post fills the
-placeholder in place (`post_identity` also finds a placeholder keyed by the post's content id and moves it to the
-activity id). Then turn the kept engagements whose author is now a lead into touches; it needs no archive:
+placeholder in place (a writer that matches posts by content id, such as the private toolkit's `post_identity`,
+also finds a placeholder keyed by the post's content id). The member's own share fills a placeholder of the same
+post and nothing else. A tool that refetches a post's engagers rewrites its engagement rows: the member's
+engagement comes back as an ordinary row, and rerunning the archive keeps it for placing again. Then turn the kept engagements whose author is now a lead into touches; it needs no archive:
 
 ```bash
 python3 tools/import_linkedin_archive.py --client "<instance>" --place-pending            # plan

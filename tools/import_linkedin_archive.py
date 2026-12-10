@@ -817,8 +817,8 @@ def stage_posts(cur, conn, cont, owner_lead, owner_url, owner_name, adate, execu
                            post_text = COALESCE(NULLIF(posts.post_text, ''), EXCLUDED.post_text),
                            post_type = COALESCE(posts.post_type, EXCLUDED.post_type),
                            raw_data = EXCLUDED.raw_data
-                       WHERE posts.poster_lead_id IS NULL AND posts.poster_company_id IS NULL
-                         AND posts.poster_linkedin_url IS NULL""",
+                       WHERE (posts.raw_data->>'_placeholder')::boolean IS TRUE AND posts.poster_lead_id IS NULL
+                         AND posts.poster_company_id IS NULL AND posts.poster_linkedin_url IS NULL""",
                     (urn, url, owner_name, owner_url, owner_lead, when, text or None,
                      "original" if nt else "repost", json.dumps(raw)))
         if cur.rowcount != 1:
@@ -852,8 +852,9 @@ def post_index(cur, numbers: set) -> dict:
 # not stored, a placeholder `posts` row is made for it: its key and its own link, nothing else (no poster, no
 # text, no date, last_scraped_at NULL), and raw_data {"_source": "linkedin_archive", "_placeholder": true}. Every
 # writer of posts fills a blank field of a stored row, so the first tool that reads the post fills the
-# placeholder in place (post_identity also finds one keyed by the post's content id and moves it to the activity
-# id). --place-pending then turns the kept engagements whose author is now a lead into lead_touches, the same
+# placeholder in place (the private toolkit's post_identity also finds one keyed by the post's content id and moves it to
+# the activity id). A tool that refetches a post's engagers deletes and rewrites its engagement rows; the
+# member's engagement comes back as an ordinary row, and an archive rerun keeps it for placing again. --place-pending then turns the kept engagements whose author is now a lead into lead_touches, the same
 # rows an archive run writes for a post it can place, so a rerun of either adds nothing.
 PENDING = "linkedin_archive"          # post_engagements.raw_data->>'_source' of an engagement kept for placing later
 

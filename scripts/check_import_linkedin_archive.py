@@ -328,6 +328,23 @@ def main():
               one(cur, """SELECT count(*) FROM posts WHERE post_urn = 'urn:li:activity:7400000000000000779' AND poster_lead_id = %s
                           AND post_text = 'My own post'""", owner) == 1, str(e5["stages"]))
 
+        # -- 4d. a stored post that is not a placeholder is never rewritten by the member's share, even with no author
+        cur.execute("""INSERT INTO posts (post_urn, post_url, raw_data) VALUES (%s, %s, '{"vendor": "payload"}'::jsonb)""",
+                    ("urn:li:activity:7400000000000000780", "https://www.linkedin.com/feed/update/urn:li:activity:7400000000000000780"))
+        d6 = td / "extracted6"
+        FX.write_dir(d6, {"Shares.csv": FX._csv(["Date", "ShareLink", "ShareCommentary"], [
+            ["2026-11-23 10:00:00", "https://www.linkedin.com/feed/update/urn:li:activity:7400000000000000780", "Not mine to write"]])})
+        cur.execute("SAVEPOINT notplaceholder")
+        try:
+            run(conn, d6, execute=True, owner_url=FX.OWNER, archive_date="2026-12-04")
+            refused = False
+        except RuntimeError:
+            refused = True
+        cur.execute("ROLLBACK TO SAVEPOINT notplaceholder")
+        check("a stored post that is not a placeholder is refused, not rewritten", refused and
+              one(cur, """SELECT count(*) FROM posts WHERE post_urn = 'urn:li:activity:7400000000000000780'
+                          AND raw_data->>'vendor' = 'payload' AND poster_lead_id IS NULL AND post_text IS NULL""") == 1)
+
         # -- 6. the member is not their own connection, and has no operator yet
         cur.execute("DELETE FROM lead_touches"); cur.execute("DELETE FROM lead_messages"); cur.execute("DELETE FROM lead_conversations")
         cur.execute("DELETE FROM outbound_operators")
