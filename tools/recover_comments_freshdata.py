@@ -172,15 +172,12 @@ def main():
             continue
         label = a.source_label or f"engager of {pname or purl} posts (freshdata)"
         with con.cursor() as cur:
-            cur.execute("DELETE FROM post_engagements WHERE post_id=%s AND engagement_type='comment'",
-                        (post_uuid,))
-            n = 0
+            n = 0                      # comments added; stored ones are kept (insert_engagement skips them)
             for person, text, raw in _iter_people(comments):
                 lead_uuid = upsert_lead_from_engagement(cur, person)
                 if lead_uuid:
-                    insert_engagement(cur, post_uuid, lead_uuid, "comment", None, (text or "")[:4000], raw)
+                    n += insert_engagement(cur, post_uuid, lead_uuid, "comment", None, (text or "")[:4000], raw)
                     insert_lead_source_engager(cur, lead_uuid, label, raw)
-                    n += 1
         con.commit()
         totals["posts"] += 1
         totals["comment_rows"] += n
