@@ -177,18 +177,15 @@ def main():
             continue
         label = a.source_label or f"engager of {pname or purl} posts (freshdata)"
         with con.cursor() as cur:
-            # Replace the partial set so counts don't double.
-            cur.execute("DELETE FROM post_engagements WHERE post_id=%s AND engagement_type='reaction'",
-                        (post_uuid,))
+            # Add what is missing; never delete (insert_engagement skips a reaction already stored, so counts don't double).
             n = 0
             for r in reactors:
                 person = r.get("reactor") or r.get("user") or r
                 rtype = r.get("type") or r.get("reaction_type")
                 lead_uuid = upsert_lead_from_engagement(cur, person)
                 if lead_uuid:
-                    insert_engagement(cur, post_uuid, lead_uuid, "reaction", rtype, None, r)
+                    n += insert_engagement(cur, post_uuid, lead_uuid, "reaction", rtype, None, r)
                     insert_lead_source_engager(cur, lead_uuid, label, r)
-                    n += 1
         con.commit()
         totals["posts"] += 1
         totals["reactors"] += len(reactors)

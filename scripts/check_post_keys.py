@@ -125,6 +125,24 @@ def run(conn) -> tuple[int, list[str]]:
     check("a person may comment more than once", state is None and state2 is None, (state, state2))
     state, _ = attempt(rx, (orig[0], lead, "repost", None))
     check("a plain repost is recorded as a 'repost' engagement", state is None, state)
+    # ── a refetch adds what is missing and never rewrites a stored engagement ──
+    import engagers_research as er
+    n = 7400000000000099001
+    post = attempt(ins, (f"urn:li:activity:{n}", f"{FEED}urn:li:activity:{n}"))[1][0]
+    cur.execute("""INSERT INTO post_engagements (post_id, lead_id, engagement_type, reaction_type, comment_text, raw_data)
+                   VALUES (%s, %s, 'reaction', 'PRAISE', NULL, '{"_source": "linkedin_archive", "ext": "k1"}'),
+                          (%s, %s, 'comment', NULL, 'kept comment', '{"_source": "linkedin_archive", "ext": "k2"}')""",
+                (post, lead, post, lead))
+    added = (er.insert_engagement(cur, post, lead, "reaction", "LIKE", None, {"from": "refetch"}),
+             er.insert_engagement(cur, post, lead, "comment", None, "kept comment", {"from": "refetch"}),
+             er.insert_engagement(cur, post, other, "reaction", "LIKE", None, {"from": "refetch"}),
+             er.insert_engagement(cur, post, lead, "comment", None, "a second comment", {"from": "refetch"}))
+    cur.execute("""SELECT count(*) FILTER (WHERE raw_data->>'_source' = 'linkedin_archive'),
+                          count(*) FILTER (WHERE lead_id = %s AND engagement_type = 'reaction' AND reaction_type = 'PRAISE'),
+                          count(*) FROM post_engagements WHERE post_id = %s""", (lead, post))
+    kept, praise, total_rows = cur.fetchone()
+    check("a refetch adds only what is missing and keeps stored engagements as they were",
+          added == (0, 0, 1, 1) and kept == 2 and praise == 1 and total_rows == 4, (added, kept, praise, total_rows))
     cur.execute("SELECT count(*) FROM source_types WHERE name = 'people_sweep'")
     check("the people_sweep source type exists", cur.fetchone()[0] == 1)
 
