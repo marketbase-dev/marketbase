@@ -79,6 +79,11 @@ def run(conn, path, **kw):
         return T.run_archive(conn, Path(path), Args(**kw), {})
 
 
+def pending(conn, execute=False):
+    with contextlib.redirect_stdout(io.StringIO()):
+        return T.place_pending(conn, execute)
+
+
 def one(cur, sql, *p):
     cur.execute(sql, p)
     return cur.fetchone()[0]
@@ -133,7 +138,7 @@ def main():
 
         def counts():
             return {t: one(cur, f"SELECT count(*) FROM {t}") for t in
-                    ("leads", "lead_sources", "lead_conversations", "lead_messages", "lead_touches", "posts", "assertions", "enrichment_calls")}
+                    ("leads", "lead_sources", "lead_conversations", "lead_messages", "lead_touches", "posts", "post_engagements", "assertions", "enrichment_calls")}
 
         # -- 1. a plan writes nothing, and says what an execute will do
         before = counts()
@@ -229,9 +234,23 @@ def main():
               s2["posts"].get("shares with no post link or time (skipped)") == 1, str(s2["posts"]))
         check("inst2: post is the member's", one(cur, """SELECT count(*) FROM posts WHERE poster_lead_id = %s AND post_urn = %s""",
                                                 owner, f"urn:li:share:{FX.P1}") == 1)
-        check("inst2: comments", s2["comments"].get("added") == 1 and s2["comments"].get("comments already stored (from Unipile)") == 1 and
-              any("not stored" in k for k in s2["comments"]), str(s2["comments"]))
-        check("inst2: reactions", s2["reactions"].get("added") == 1 and any("not stored" in k for k in s2["reactions"]), str(s2["reactions"]))
+        check("inst2: comments: one placed, one kept on a placeholder", s2["comments"].get("added") == 2 and
+              s2["comments"].get("comment touches new") == 1 and s2["comments"].get("comments already stored (from Unipile)") == 1 and
+              s2["comments"].get("comments kept on the post for later (post not stored)") == 1, str(s2["comments"]))
+        check("inst2: reactions: one placed, one kept on a placeholder", s2["reactions"].get("added") == 2 and
+              s2["reactions"].get("reaction touches new") == 1 and
+              s2["reactions"].get("reactions kept on the post for later (post not stored)") == 1, str(s2["reactions"]))
+        PH1, PH2 = "urn:li:activity:7499999999999999999", "urn:li:activity:7499999999999999998"
+        check("inst2: placeholder posts hold only their key and link",
+              one(cur, """SELECT count(*) FROM posts WHERE post_urn IN (%s, %s) AND post_url LIKE '%%/feed/update/' || post_urn
+                          AND poster_lead_id IS NULL AND poster_linkedin_url IS NULL AND poster_name IS NULL AND post_text IS NULL
+                          AND posted_at IS NULL AND last_scraped_at IS NULL AND (raw_data->>'_placeholder')::boolean""", PH1, PH2) == 2)
+        check("inst2: the kept engagements are the member's, with their text and type",
+              one(cur, """SELECT count(*) FROM post_engagements pe JOIN posts p ON p.id = pe.post_id
+                          WHERE pe.lead_id = %s AND pe.raw_data->>'_source' = 'linkedin_archive' AND pe.raw_data ? 'ext'
+                            AND ((p.post_urn = %s AND pe.engagement_type = 'comment' AND pe.comment_text = 'On a post we never stored')
+                              OR (p.post_urn = %s AND pe.engagement_type = 'reaction' AND pe.reaction_type = 'PRAISE'))""",
+                  owner, PH1, PH2) == 2)
         check("inst2: engagement lands on the post author's lead",
               one(cur, """SELECT count(*) FROM lead_touches WHERE lead_id = %s AND source LIKE 'linkedin_archive:%%_made'
                           AND direction = 'outbound'""", dana) == 2)
@@ -246,6 +265,33 @@ def main():
         mid = counts()
         run(conn, z2, execute=True)
         check("inst2 rerun adds nothing", counts() == mid, f"{mid} -> {counts()}")
+
+        # -- 4b. a placeholder is filled by the next writer that reads the post, then --place-pending places it
+        pp = pending(conn)
+        check("pending plan: nothing placeable yet, both waiting",
+              all(v.get("touches would add") == 0 for v in pp.values()) and
+              sum(v.get("comments still waiting (post's author unknown or not a lead)", 0) +
+                  v.get("reactions still waiting (post's author unknown or not a lead)", 0) for v in pp.values()) == 2, str(pp))
+        import engagers_research_own as ERO
+        ERO.upsert_post(cur, {"urn": PH1, "url": f"https://www.linkedin.com/feed/update/{PH1}", "text": "Dana's post, read later",
+                              "author": {"name": "Dana Acme", "url": FX.DANA}, "posted_at": "2026-11-15T07:00:00+00:00"})
+        check("a writer fills the placeholder in place",
+              one(cur, """SELECT count(*) FROM posts WHERE post_urn = %s AND poster_linkedin_url = %s AND poster_name = 'Dana Acme'
+                          AND post_text = 'Dana''s post, read later' AND posted_at IS NOT NULL""", PH1, FX.DANA) == 1 and
+              one(cur, "SELECT count(*) FROM posts WHERE substring(post_urn from '[0-9]+$') = '7499999999999999999'") == 1)
+        before_dana = one(cur, "SELECT count(*) FROM lead_touches WHERE lead_id = %s", dana)
+        pe = pending(conn, execute=True)
+        check("place-pending: the comment lands on the now-known author's lead, the reaction keeps waiting",
+              sum(v.get("touches added", 0) for v in pe.values()) == 1 and
+              one(cur, """SELECT count(*) FROM lead_touches WHERE lead_id = %s AND source = 'linkedin_archive:comment_made'
+                          AND raw->'comment'->>'message' = 'On a post we never stored'""", dana) == 1 and
+              one(cur, "SELECT count(*) FROM lead_touches WHERE lead_id = %s", dana) == before_dana + 1, str(pe))
+        mid = counts()
+        pe2 = pending(conn, execute=True)
+        run(conn, z2, execute=True)
+        check("place-pending and the archive rerun add nothing after it", counts() == mid and
+              sum(v.get("touches added", 0) for v in pe2.values()) == 0, f"{mid} -> {counts()} {pe2}")
+
 
         # -- 5. a posts-only archive in a directory, with the member named by --owner-url: superseded by default
         d3 = td / "extracted3"
@@ -270,6 +316,34 @@ def main():
               one(cur, "SELECT count(*) FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive'") == 4 and
               str(one(cur, "SELECT id FROM assertions WHERE namespace = 'harvest' AND key = 'linkedin_archive' AND removed_at IS NULL")) == e3["harvest_assertion"] and
               any("--no-supersede" in n for n in e4n["notes"]), str(e4n["notes"]))
+
+        # -- 4c. the member's own share fills a placeholder of the same post
+        cur.execute("""INSERT INTO posts (post_urn, post_url, raw_data) VALUES (%s, %s, '{"_placeholder": true}'::jsonb)""",
+                    ("urn:li:activity:7400000000000000779", "https://www.linkedin.com/feed/update/urn:li:activity:7400000000000000779"))
+        d5 = td / "extracted5"
+        FX.write_dir(d5, {"Shares.csv": FX._csv(["Date", "ShareLink", "ShareCommentary"], [
+            ["2026-11-22 10:00:00", "https://www.linkedin.com/feed/update/urn:li:activity:7400000000000000779", "My own post"]])})
+        e5 = run(conn, d5, execute=True, owner_url=FX.OWNER, archive_date="2026-12-04")
+        check("own share fills its placeholder", e5["stages"]["posts"].get("added") == 1 and
+              one(cur, """SELECT count(*) FROM posts WHERE post_urn = 'urn:li:activity:7400000000000000779' AND poster_lead_id = %s
+                          AND post_text = 'My own post'""", owner) == 1, str(e5["stages"]))
+
+        # -- 4d. a stored post that is not a placeholder is never rewritten by the member's share, even with no author
+        cur.execute("""INSERT INTO posts (post_urn, post_url, raw_data) VALUES (%s, %s, '{"vendor": "payload"}'::jsonb)""",
+                    ("urn:li:activity:7400000000000000780", "https://www.linkedin.com/feed/update/urn:li:activity:7400000000000000780"))
+        d6 = td / "extracted6"
+        FX.write_dir(d6, {"Shares.csv": FX._csv(["Date", "ShareLink", "ShareCommentary"], [
+            ["2026-11-23 10:00:00", "https://www.linkedin.com/feed/update/urn:li:activity:7400000000000000780", "Not mine to write"]])})
+        cur.execute("SAVEPOINT notplaceholder")
+        try:
+            run(conn, d6, execute=True, owner_url=FX.OWNER, archive_date="2026-12-04")
+            refused = False
+        except RuntimeError:
+            refused = True
+        cur.execute("ROLLBACK TO SAVEPOINT notplaceholder")
+        check("a stored post that is not a placeholder is refused, not rewritten", refused and
+              one(cur, """SELECT count(*) FROM posts WHERE post_urn = 'urn:li:activity:7400000000000000780'
+                          AND raw_data->>'vendor' = 'payload' AND poster_lead_id IS NULL AND post_text IS NULL""") == 1)
 
         # -- 6. the member is not their own connection, and has no operator yet
         cur.execute("DELETE FROM lead_touches"); cur.execute("DELETE FROM lead_messages"); cur.execute("DELETE FROM lead_conversations")
