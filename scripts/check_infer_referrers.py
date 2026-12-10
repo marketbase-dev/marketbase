@@ -270,7 +270,11 @@ def run(conn):
     check("every inferred row names its method as the source, confidence, evidence and the operator",
           all(re.fullmatch(r"method=\w+; confidence=(high|medium|low); evidence=[^ ;]+.*", r[1]) and r[0] == "inferred:" + re.search(r"method=(\w+)", r[1]).group(1)
               and r[4] == "Test Operator" for r in inferred))
-    check("no number or address is in any note", not any(re.search(r"@|\d{9,}|\+\d", r[1]) for r in inferred))
+    # Evidence ids include random UUIDs, whose hex can hold 9+ digits in a row ("...-85437593152b"); strip
+    # them first or the check fails about one run in five on a UUID that is not a number at all.
+    uuid = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    check("no number or address is in any note",
+          not any(re.search(r"@|\d{9,}|\+\d", re.sub(uuid, "", r[1])) for r in inferred))
     check("the confirmed row is untouched", any(r[0] == "owner (test chat)" and r[1] == "confirmed" for r in after))
     # the same pair from two methods: one row, both methods in its note
     corro = [c for o, c in res if o == "corroborates an inferred row"]
