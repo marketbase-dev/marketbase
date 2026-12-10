@@ -111,16 +111,7 @@ def main():
     for i, (post_uuid, post_urn, post_url) in enumerate(targets, 1):
         id_a = er._numeric_post_id(post_urn or "")
         id_b = url_activity_num(post_url)
-        # idempotent: clear this post's reactions+comments first
-        conn = er._fresh_conn(db_url)
-        try:
-            with conn.cursor() as cur:
-                cur.execute("DELETE FROM post_engagements WHERE post_id=%s AND engagement_type IN ('reaction','comment')",
-                            (post_uuid,))
-            conn.commit()
-        finally:
-            try: conn.close()
-            except Exception: pass
+        # idempotent without deleting: insert_engagement adds only the engagements this post does not have
 
         # reactions (dual-id), cached on the post's primary id
         def _rx():
