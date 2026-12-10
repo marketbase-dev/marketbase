@@ -124,6 +124,14 @@ def upsert_post(cur, p: dict) -> tuple[str, bool] | None:
         VALUES (%(urn)s, %(url)s, %(name)s, %(plu)s, %(at)s, %(txt)s,
                 %(li)s, %(co)s, %(sh)s, %(typ)s, %(s_urn)s, %(raw)s::jsonb, now())
         ON CONFLICT (post_urn) DO UPDATE SET
+            -- a stored row's blank fields are filled (a placeholder post holds only its key and link)
+            post_url = COALESCE(NULLIF(posts.post_url, ''), NULLIF(EXCLUDED.post_url, '')),
+            poster_name = COALESCE(NULLIF(posts.poster_name, ''), NULLIF(EXCLUDED.poster_name, '')),
+            poster_linkedin_url = COALESCE(NULLIF(posts.poster_linkedin_url, ''), NULLIF(EXCLUDED.poster_linkedin_url, '')),
+            posted_at = COALESCE(posts.posted_at, EXCLUDED.posted_at),
+            post_text = COALESCE(NULLIF(posts.post_text, ''), NULLIF(EXCLUDED.post_text, '')),
+            post_type = COALESCE(NULLIF(posts.post_type, ''), NULLIF(EXCLUDED.post_type, '')),
+            share_urn = COALESCE(posts.share_urn, EXCLUDED.share_urn),
             likes = COALESCE(EXCLUDED.likes, posts.likes),
             comments_count = COALESCE(EXCLUDED.comments_count, posts.comments_count),
             shares = COALESCE(EXCLUDED.shares, posts.shares),

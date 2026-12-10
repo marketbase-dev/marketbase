@@ -81,7 +81,12 @@ name for its own database) and its product names
 - the communities the consultancy itself runs (NYC GTM, TLV GTM, Link GTM): \
 they are the owner's own, not clients
 - obviously synthetic placeholders: Acme, Foo, Northwind, Contoso, Example Corp, \
-<Client>, {client}
+<Client>, {client} -- in ANY use: as a company, as a `--client` or instance name \
+in a command example, inside an identifier, URL or LinkedIn slug \
+(casey-northwind), or as the surname of a test person
+- invented test people, above all a first name joined to a placeholder company: \
+"Dana Acme", "Casey Northwind", "Jane Doe", "John Smith". A person named after a \
+placeholder company is synthetic by construction, never a real individual
 - generic industry words, job titles, technology terms
 - a company name that is also an ordinary English word used AS that ordinary \
 word (e.g. "adaptive" in "adaptive threshold", "push" in "push the branch")
@@ -106,6 +111,26 @@ text, at most 8>", "why": "<one short sentence>"}]}
 An empty findings list with verdict "clean" is the expected answer for most \
 changes. Do not invent findings to seem useful; a false block costs a human \
 their time and teaches them to pass --no-verify."""
+
+
+# A finding is dropped after the model answers only when EVERY word in it is a placeholder company, an invented
+# test person's first name, or a fixed code word, and at least one placeholder company is there. The model blocked
+# a long-standing --client "Northwind" example and the fixture "Dana Acme" (2026-12-10) even with the prompt saying
+# placeholders are synthetic. Any other word, in any case and of any length ("datarails", "ZN", "Yossi"), keeps the
+# finding, so a real name next to a placeholder still blocks. Add to these sets only on purpose.
+PLACEHOLDER_COMPANIES = frozenset({"acme", "northwind", "contoso", "fabrikam", "globex", "initech", "foo"})
+TEST_FIRST_NAMES = frozenset({"dana", "casey"})          # the fixtures' invented people
+CODE_WORDS = frozenset({"python", "python3", "py", "client", "import", "linkedin", "archive", "in", "www", "https",
+                        "com", "example", "corp", "test", "fixture", "the", "a", "an", "and", "at", "of", "or"})
+
+
+def only_placeholders(hint: str) -> bool:
+    """True when every word of a finding's text is a placeholder, a test first name or a code word, and a
+    placeholder company is among them."""
+    words = [w.lower() for w in re.findall(r"[^\W_]+", hint or "")]   # Unicode letters: a Hebrew or Cyrillic name is a word too
+    if not words or not PLACEHOLDER_COMPANIES & set(words):
+        return False
+    return all(w in PLACEHOLDER_COMPANIES or w in TEST_FIRST_NAMES or w in CODE_WORDS for w in words)
 
 
 def _watchlist() -> str:
@@ -244,7 +269,7 @@ def main() -> int:
     except json.JSONDecodeError:
         return _unavailable("model returned unparseable JSON")
 
-    findings = out.get("findings") or []
+    findings = [f for f in (out.get("findings") or []) if not only_placeholders(f.get("line_hint") or "")]
     if out.get("verdict") != "block" or not findings:
         print(f"Layer 3 (model pass, {MODEL}): clean.")
         return 0
