@@ -181,6 +181,20 @@ def run(conn) -> tuple[int, list[str]]:
     check("v_voices shows only the social-listening row",
           one("SELECT count(*) FROM v_voices WHERE company_id=%s", (page,)) == (1,))
 
+    # ── 120: connection-tracking rows copy another system's list ──
+    cins = ("INSERT INTO targets (lead_id, target_group, selected_by, policy_version, purpose, "
+            "added_by, added_reason) VALUES (%s, 'competitor', %s, %s, 'connection_tracking', "
+            "'check_voices', 'zz test')")
+    state, _ = attempt(cins, (vanity, "mirrored", None))
+    check("a mirrored connection-tracking row is accepted", state is None, state)
+    refused("a rule-selected connection-tracking row is refused (no connection policy)",
+            cins, (urn_lead, "rule", "zz-v1"))
+    refused("a connection-tracking row naming a voice_policy version is refused",
+            cins, (urn_lead, "manual", "zz-v1"))
+    refused("an unknown selected_by is refused", cins, (urn_lead, "guessed", None))
+    state, _ = attempt(ins, (None, urn_lead, "competitor", "mirrored", None))
+    check("a mirrored social-listening row is accepted", state is None, state)
+
     return total, fails
 
 
