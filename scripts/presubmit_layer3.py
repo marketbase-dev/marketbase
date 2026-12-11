@@ -133,8 +133,83 @@ def only_placeholders(hint: str) -> bool:
     return all(w in PLACEHOLDER_COMPANIES or w in TEST_FIRST_NAMES or w in CODE_WORDS for w in words)
 
 
+def _squash(text: str) -> str:
+    """Letters and digits only, lowercased: "Summit Labs", "summit-labs" and "SummitLabs" all become one string."""
+    return "".join(re.findall(r"[^\W_]+", (text or "").lower()))
+
+
+def names_watched(text: str, terms: list[str]) -> bool:
+    """True when any watch-list name appears in the text in any case, spacing, slug or glued form.
+    A name of 5+ letters matches anywhere, even inside a longer word ("Harbors", "HarborAcme"). A shorter one
+    must stand as its own word (its parts joined by any separator or none, camelCase split first), because a
+    2-4 letter name sits inside ordinary words ("client"). Over-matching only keeps a finding blocked."""
+    text = text or ""
+    flat = _squash(text)
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text).lower()       # "HarborAcme" -> "harbor acme"
+    for t in terms:
+        core = _squash(t)
+        if not core:
+            continue
+        if len(core) >= 5:
+            if core in flat:
+                return True
+            continue
+        parts = re.findall(r"[^\W_]+", t.lower())
+        if re.search(r"(?<![^\W_])" + r"[\W_]*".join(map(re.escape, parts)) + r"(?![^\W_])", spaced):
+            return True
+    return False
+
+
+def added_lines_by_file(diff: str) -> dict[str, list[str]]:
+    """The diff's added lines, keyed by the file they are added to."""
+    out: dict[str, list[str]] = {}
+    path = "?"
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            path = line[4:].removeprefix("b/").strip()
+        elif line.startswith("+"):
+            out.setdefault(path, []).append(line[1:])
+    return out
+
+
+def is_placeholder_finding(f: dict, added: dict[str, list[str]], terms: list[str]) -> bool:
+    """A finding may be dropped only when all of this holds; otherwise it blocks.
+    - its quoted text names only placeholders (only_placeholders);
+    - a watch list is available, and no name on it is in the quote or in the model's reason;
+    - the quote is found in the diff's added lines (any file), and none of those lines names a watch-list name.
+    The model writes the quote, so it can quote "Dana Acme" from a line that also holds a real name:
+    the reason and the source lines are what catch that. A real name on the denylist is Layer 2's."""
+    hint = f.get("line_hint") or ""
+    if not terms or not only_placeholders(hint):
+        return False
+    if names_watched(hint + " " + (f.get("why") or ""), terms):
+        return False
+    # Every added line, whatever file the model named: it can name the wrong one, and a clean line with the same
+    # text elsewhere must not hide the real source line.
+    lines = [l for ls in added.values() for l in ls]
+    norm = lambda t: " ".join(re.findall(r"[^\W_]+", t.lower()))   # noqa: E731
+    src = [l for l in lines if norm(hint) and norm(hint) in norm(l)]
+    return bool(src) and not any(names_watched(l, terms) for l in src)
+
+
 def _watchlist() -> str:
-    """Names Layer 2 cannot carry, resolved the way the denylist is.
+    """The watch list for the prompt, or a note that none is available."""
+    terms = watchlist_terms()
+    if terms:
+        return ", ".join(terms)
+    # Absent is not fatal: the model still judges the diff on its own terms, it
+    # just loses the focused hint for the ordinary-word names. Say so, so a run
+    # without it is visible rather than silently less careful.
+    print("  ! Layer 3: no watch list available (SANITIZE_LAYER3_WATCHLIST): "
+          "judging on context alone. No finding is dropped as a placeholder.")
+    return "(no watch list available: judge on context alone)"
+
+
+_TERMS: list[str] | None = None
+
+
+def watchlist_terms() -> list[str]:
+    """Names Layer 2 cannot carry, resolved the way the denylist is (read once per run).
 
     SOURCE OF TRUTH: Infisical, secret SANITIZE_LAYER3_WATCHLIST in the same
     dedicated "Repo Sanitization" project that holds SANITIZE_DENYLIST. One
@@ -151,16 +226,23 @@ def _watchlist() -> str:
     Resolution order matches presubmit.sh: $SANITIZE_LAYER3_WATCHLIST (CI passes
     it in) -> $LAYER3_WATCHLIST_FILE -> Infisical.
     """
+    global _TERMS
+    if _TERMS is not None:
+        return _TERMS
+    _TERMS = []
+
+    def parse(text: str) -> list[str]:
+        return [t.strip() for t in text.splitlines() if t.strip() and not t.strip().startswith("#")]
+
     inline = os.environ.get("SANITIZE_LAYER3_WATCHLIST", "").strip()
     if inline:
-        return ", ".join(t.strip() for t in inline.splitlines()
-                         if t.strip() and not t.strip().startswith("#"))
+        _TERMS = parse(inline)
+        return _TERMS
     path = os.environ.get("LAYER3_WATCHLIST_FILE")
     if path and os.path.exists(path):
-        terms = [l.strip() for l in open(path) if l.strip()
-                 and not l.strip().startswith("#")]
-        if terms:
-            return ", ".join(terms)
+        _TERMS = parse(open(path).read())
+        if _TERMS:
+            return _TERMS
     try:
         r = subprocess.run(
             ["infisical", "secrets", "get", "SANITIZE_LAYER3_WATCHLIST",
@@ -170,16 +252,10 @@ def _watchlist() -> str:
              "--plain", "--silent"],
             capture_output=True, text=True, timeout=30)
         if r.returncode == 0 and r.stdout.strip():
-            return ", ".join(t.strip() for t in r.stdout.splitlines()
-                             if t.strip() and not t.strip().startswith("#"))
+            _TERMS = parse(r.stdout)
     except (FileNotFoundError, subprocess.TimeoutExpired):
         pass
-    # Absent is not fatal: the model still judges the diff on its own terms, it
-    # just loses the focused hint for the ordinary-word names. Say so, so a run
-    # without it is visible rather than silently less careful.
-    print("  ! Layer 3: no watch list available (SANITIZE_LAYER3_WATCHLIST) — "
-          "judging on context alone.")
-    return "(no watch list available — judge on context alone)"
+    return _TERMS
 
 
 def _api_key() -> str | None:
@@ -269,7 +345,9 @@ def main() -> int:
     except json.JSONDecodeError:
         return _unavailable("model returned unparseable JSON")
 
-    findings = [f for f in (out.get("findings") or []) if not only_placeholders(f.get("line_hint") or "")]
+    added_by_file = added_lines_by_file(diff)
+    findings = [f for f in (out.get("findings") or [])
+                if not is_placeholder_finding(f, added_by_file, watchlist_terms())]
     if out.get("verdict") != "block" or not findings:
         print(f"Layer 3 (model pass, {MODEL}): clean.")
         return 0
