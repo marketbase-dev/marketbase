@@ -168,6 +168,7 @@ def main() -> int:
         from sales_nav_network_search import buyer_role
         buyer = buyer_role(title)
     except ImportError:
+        print("warning: sales_nav_network_search is not importable; buyer role is unknown", file=sys.stderr)
         buyer = None
     score, comp, unknown = light(row[0] if row else None, buyer, title)
     print(f"light company fit {VERSION}: {score}  components={comp}  unknown={unknown}")

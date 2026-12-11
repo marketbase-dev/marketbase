@@ -737,12 +737,12 @@ A 0-100 estimate of how well a **helper** (a connector with warmth willing) know
 The assertion sits on the person; the key names the helper, so one person can hold a strength for several helpers.
 `value` is the score; `notes` carries the tool version, the two components (interaction, shared context) and the
 evidence. Written only by `tools/estimate_relationship_strength.py` (`asserted_by estimate_relationship_strength@<version>`,
-currently 0.1-draft; the weights are Claude's defaults, not the operator's). It reads stored data only (the helper's
+the version is `VERSION` in the tool; the weights are Claude's defaults, not the operator's). It reads stored data only (the helper's
 cached post activity and the engagers of their posts in `enrichment_calls`, employment and education in `signals`) and
 spends nothing. Dry run by default; `--write` soft-removes the prior active row for the key and inserts the new one.
 
 Interaction (reactions, comments, reposts on each other's posts, both ways) counts for more than shared context (same
 employer at the same time, same school and years, same YC batch), because it is the stronger evidence of an actual
 relationship. A tool estimate is not the operator's judgement of a helper: that is `connector:*` (warmth), which no
-tool infers. `tools/company_fit_light.py` (0.1-light) is the cheap slice of the Tipline fit rubric used beside it to rank
+tool infers. `tools/company_fit_light.py` (version: `VERSION` in the tool) is the cheap slice of the Tipline fit rubric used beside it to rank
 intro candidates; a full `fit/score` on the company supersedes it.

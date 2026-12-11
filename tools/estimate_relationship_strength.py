@@ -272,6 +272,8 @@ def compute(cur, helper_url: str, labels: dict | None = None):
     try:
         from sales_nav_network_search import buyer_role
     except ImportError:
+        print("warning: sales_nav_network_search is not importable; every buyer role is unknown, so the seniority "
+              "part of the light company fit is left out", file=sys.stderr)
         buyer_role = lambda t: None            # noqa: E731
     from company_fit_light import light
     rows = []
@@ -303,6 +305,15 @@ def write(cur, hid, call_id, rows, min_score: int) -> int:
     n = 0
     for r in rows:
         if r["ers"] < min_score:
+            # a person who fell below the threshold must not keep an older, higher score
+            cur.execute("""SELECT id FROM assertions WHERE subject_lead_id = %s AND namespace = 'network'
+                              AND key = %s AND removed_at IS NULL""", (r["lead_id"], key))
+            for (aid,) in cur.fetchall():
+                cur.execute("""UPDATE assertions SET removed_at = now(), removed_by = %s,
+                                  removed_reason = 'superseded: now below the minimum score'
+                                WHERE id = %s AND removed_at IS NULL""", (TOOL, aid))
+                if cur.rowcount != 1:
+                    raise RuntimeError(f"superseding {aid}: expected 1 row, got {cur.rowcount}")
             continue
         value = str(r["ers"])
         notes = (f"ERS {VERSION}: interaction {r['interaction']} + shared context {r['shared']}; "
