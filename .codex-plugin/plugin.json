@@ -1,6 +1,6 @@
 {
   "name": "marketbase",
-  "version": "0.4.9",
+  "version": "0.4.10",
   "description": "Your entire GTM context, in one place. Bootstrap a MarketBase database, source and qualify leads with full provenance, and stage them into campaigns.",
   "author": {
     "name": "MarketBase",
