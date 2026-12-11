@@ -133,9 +133,31 @@ def only_placeholders(hint: str) -> bool:
     return all(w in PLACEHOLDER_COMPANIES or w in TEST_FIRST_NAMES or w in CODE_WORDS for w in words)
 
 
+def _squash(text: str) -> str:
+    """Letters and digits only, lowercased: "Summit Labs", "summit-labs" and "SummitLabs" all become one string."""
+    return "".join(re.findall(r"[^\W_]+", (text or "").lower()))
+
+
 def names_watched(text: str, terms: list[str]) -> bool:
-    """True when any watch-list name appears in the text as a whole word, any case."""
-    return any(re.search(r"(?<![^\W_])" + re.escape(t) + r"(?![^\W_])", text or "", re.I) for t in terms)
+    """True when any watch-list name appears in the text in any case, spacing, slug or glued form.
+    A name of 5+ letters matches anywhere, even inside a longer word ("Harbors", "HarborAcme"). A shorter one
+    must stand as its own word (its parts joined by any separator or none, camelCase split first), because a
+    2-4 letter name sits inside ordinary words ("client"). Over-matching only keeps a finding blocked."""
+    text = text or ""
+    flat = _squash(text)
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text).lower()       # "HarborAcme" -> "harbor acme"
+    for t in terms:
+        core = _squash(t)
+        if not core:
+            continue
+        if len(core) >= 5:
+            if core in flat:
+                return True
+            continue
+        parts = re.findall(r"[^\W_]+", t.lower())
+        if re.search(r"(?<![^\W_])" + r"[\W_]*".join(map(re.escape, parts)) + r"(?![^\W_])", spaced):
+            return True
+    return False
 
 
 def added_lines_by_file(diff: str) -> dict[str, list[str]]:
@@ -154,7 +176,7 @@ def is_placeholder_finding(f: dict, added: dict[str, list[str]], terms: list[str
     """A finding may be dropped only when all of this holds; otherwise it blocks.
     - its quoted text names only placeholders (only_placeholders);
     - a watch list is available, and no name on it is in the quote or in the model's reason;
-    - the quote is found in the file's added lines, and none of those lines names a watch-list name.
+    - the quote is found in the diff's added lines (any file), and none of those lines names a watch-list name.
     The model writes the quote, so it can quote "Dana Acme" from a line that also holds a real name:
     the reason and the source lines are what catch that. A real name on the denylist is Layer 2's."""
     hint = f.get("line_hint") or ""
@@ -162,9 +184,9 @@ def is_placeholder_finding(f: dict, added: dict[str, list[str]], terms: list[str
         return False
     if names_watched(hint + " " + (f.get("why") or ""), terms):
         return False
-    lines = added.get(f.get("file") or "", [])
-    if not lines:                                   # the model named a file it did not quote from: keep it
-        lines = [l for ls in added.values() for l in ls]
+    # Every added line, whatever file the model named: it can name the wrong one, and a clean line with the same
+    # text elsewhere must not hide the real source line.
+    lines = [l for ls in added.values() for l in ls]
     norm = lambda t: " ".join(re.findall(r"[^\W_]+", t.lower()))   # noqa: E731
     src = [l for l in lines if norm(hint) and norm(hint) in norm(l)]
     return bool(src) and not any(names_watched(l, terms) for l in src)
@@ -179,7 +201,7 @@ def _watchlist() -> str:
     # just loses the focused hint for the ordinary-word names. Say so, so a run
     # without it is visible rather than silently less careful.
     print("  ! Layer 3: no watch list available (SANITIZE_LAYER3_WATCHLIST) — "
-          "judging on context alone; no finding is dropped as a placeholder.")
+          "judging on context alone. No finding is dropped as a placeholder.")
     return "(no watch list available — judge on context alone)"
 
 
