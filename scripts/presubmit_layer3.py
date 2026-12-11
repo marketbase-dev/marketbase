@@ -133,8 +133,61 @@ def only_placeholders(hint: str) -> bool:
     return all(w in PLACEHOLDER_COMPANIES or w in TEST_FIRST_NAMES or w in CODE_WORDS for w in words)
 
 
+def names_watched(text: str, terms: list[str]) -> bool:
+    """True when any watch-list name appears in the text as a whole word, any case."""
+    return any(re.search(r"(?<![^\W_])" + re.escape(t) + r"(?![^\W_])", text or "", re.I) for t in terms)
+
+
+def added_lines_by_file(diff: str) -> dict[str, list[str]]:
+    """The diff's added lines, keyed by the file they are added to."""
+    out: dict[str, list[str]] = {}
+    path = "?"
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            path = line[4:].removeprefix("b/").strip()
+        elif line.startswith("+"):
+            out.setdefault(path, []).append(line[1:])
+    return out
+
+
+def is_placeholder_finding(f: dict, added: dict[str, list[str]], terms: list[str]) -> bool:
+    """A finding may be dropped only when all of this holds; otherwise it blocks.
+    - its quoted text names only placeholders (only_placeholders);
+    - a watch list is available, and no name on it is in the quote or in the model's reason;
+    - the quote is found in the file's added lines, and none of those lines names a watch-list name.
+    The model writes the quote, so it can quote "Dana Acme" from a line that also holds a real name:
+    the reason and the source lines are what catch that. A real name on the denylist is Layer 2's."""
+    hint = f.get("line_hint") or ""
+    if not terms or not only_placeholders(hint):
+        return False
+    if names_watched(hint + " " + (f.get("why") or ""), terms):
+        return False
+    lines = added.get(f.get("file") or "", [])
+    if not lines:                                   # the model named a file it did not quote from: keep it
+        lines = [l for ls in added.values() for l in ls]
+    norm = lambda t: " ".join(re.findall(r"[^\W_]+", t.lower()))   # noqa: E731
+    src = [l for l in lines if norm(hint) and norm(hint) in norm(l)]
+    return bool(src) and not any(names_watched(l, terms) for l in src)
+
+
 def _watchlist() -> str:
-    """Names Layer 2 cannot carry, resolved the way the denylist is.
+    """The watch list for the prompt, or a note that none is available."""
+    terms = watchlist_terms()
+    if terms:
+        return ", ".join(terms)
+    # Absent is not fatal: the model still judges the diff on its own terms, it
+    # just loses the focused hint for the ordinary-word names. Say so, so a run
+    # without it is visible rather than silently less careful.
+    print("  ! Layer 3: no watch list available (SANITIZE_LAYER3_WATCHLIST) — "
+          "judging on context alone; no finding is dropped as a placeholder.")
+    return "(no watch list available — judge on context alone)"
+
+
+_TERMS: list[str] | None = None
+
+
+def watchlist_terms() -> list[str]:
+    """Names Layer 2 cannot carry, resolved the way the denylist is (read once per run).
 
     SOURCE OF TRUTH: Infisical, secret SANITIZE_LAYER3_WATCHLIST in the same
     dedicated "Repo Sanitization" project that holds SANITIZE_DENYLIST. One
@@ -151,16 +204,23 @@ def _watchlist() -> str:
     Resolution order matches presubmit.sh: $SANITIZE_LAYER3_WATCHLIST (CI passes
     it in) -> $LAYER3_WATCHLIST_FILE -> Infisical.
     """
+    global _TERMS
+    if _TERMS is not None:
+        return _TERMS
+    _TERMS = []
+
+    def parse(text: str) -> list[str]:
+        return [t.strip() for t in text.splitlines() if t.strip() and not t.strip().startswith("#")]
+
     inline = os.environ.get("SANITIZE_LAYER3_WATCHLIST", "").strip()
     if inline:
-        return ", ".join(t.strip() for t in inline.splitlines()
-                         if t.strip() and not t.strip().startswith("#"))
+        _TERMS = parse(inline)
+        return _TERMS
     path = os.environ.get("LAYER3_WATCHLIST_FILE")
     if path and os.path.exists(path):
-        terms = [l.strip() for l in open(path) if l.strip()
-                 and not l.strip().startswith("#")]
-        if terms:
-            return ", ".join(terms)
+        _TERMS = parse(open(path).read())
+        if _TERMS:
+            return _TERMS
     try:
         r = subprocess.run(
             ["infisical", "secrets", "get", "SANITIZE_LAYER3_WATCHLIST",
@@ -170,16 +230,10 @@ def _watchlist() -> str:
              "--plain", "--silent"],
             capture_output=True, text=True, timeout=30)
         if r.returncode == 0 and r.stdout.strip():
-            return ", ".join(t.strip() for t in r.stdout.splitlines()
-                             if t.strip() and not t.strip().startswith("#"))
+            _TERMS = parse(r.stdout)
     except (FileNotFoundError, subprocess.TimeoutExpired):
         pass
-    # Absent is not fatal: the model still judges the diff on its own terms, it
-    # just loses the focused hint for the ordinary-word names. Say so, so a run
-    # without it is visible rather than silently less careful.
-    print("  ! Layer 3: no watch list available (SANITIZE_LAYER3_WATCHLIST) — "
-          "judging on context alone.")
-    return "(no watch list available — judge on context alone)"
+    return _TERMS
 
 
 def _api_key() -> str | None:
@@ -269,7 +323,9 @@ def main() -> int:
     except json.JSONDecodeError:
         return _unavailable("model returned unparseable JSON")
 
-    findings = [f for f in (out.get("findings") or []) if not only_placeholders(f.get("line_hint") or "")]
+    added_by_file = added_lines_by_file(diff)
+    findings = [f for f in (out.get("findings") or [])
+                if not is_placeholder_finding(f, added_by_file, watchlist_terms())]
     if out.get("verdict") != "block" or not findings:
         print(f"Layer 3 (model pass, {MODEL}): clean.")
         return 0
