@@ -1,4 +1,4 @@
--- 119_helper_network_company_fit_keys.sql — register what the helper-network company-fit processor writes (2026-12-11).
+-- 121_helper_network_company_fit_keys.sql — register what the helper-network company-fit processor writes (2026-12-11).
 --
 -- An external processor (helper_network_company_fit) records, per company in a network-introductions report, whether
 -- the company passed a basic gate, a company fit verdict and a fit score, as automatic decisions. It writes through
