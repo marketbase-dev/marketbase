@@ -5,9 +5,8 @@
 -- helper_network_company_fit 1.0). It now writes through lib.assertions.decide, which refuses a
 -- key that is not in tag_definitions, so the three keys are registered here. Definition only, like 116 and 118.
 --
--- Also registers the Fresh company page under the api name the helper-network tools cache it as
--- ('fresh-linkedin-profile-data'). 113 registered the same endpoint under api 'fresh' with 90 days; the helper tools
--- use the longer api name, so their calls warned and never expired. Same window and reason as 113.
+-- Rollback: nothing reads these rows except decide()'s registration check; a later migration that deletes the three
+-- rows undoes it (only while no assertion uses the keys).
 
 INSERT INTO tag_definitions (namespace, key, entity_type, layer, kind, description) VALUES
   ('helper_network', 'company_gate', 'company', 'attribute', 'decision',
@@ -22,9 +21,3 @@ INSERT INTO tag_definitions (namespace, key, entity_type, layer, kind, descripti
    'Company fit score 0-100: 60 x min(1, competitors'' combined sales / 200) + 40 if the own-team test is met, else '
    '40 x min(1, own biz dev / 3). Claude''s default weights. Written by processor helper_network_company_fit.')
 ON CONFLICT DO NOTHING;
-
-INSERT INTO enrichment_source_policy (api, endpoint, fresh_days, rationale) VALUES
-  ('fresh-linkedin-profile-data', '/get-company-by-linkedinurl', 90,
-   'Fresh company page by LinkedIn URL as cached by the helper-network tools: employees on LinkedIn, website, HQ. '
-   'Same lookup and window as (fresh, /get-company-by-linkedinurl) in 113. 1 credit.')
-ON CONFLICT (api, endpoint) DO NOTHING;
