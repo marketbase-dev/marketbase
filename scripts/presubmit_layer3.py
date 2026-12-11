@@ -200,9 +200,9 @@ def _watchlist() -> str:
     # Absent is not fatal: the model still judges the diff on its own terms, it
     # just loses the focused hint for the ordinary-word names. Say so, so a run
     # without it is visible rather than silently less careful.
-    print("  ! Layer 3: no watch list available (SANITIZE_LAYER3_WATCHLIST) — "
+    print("  ! Layer 3: no watch list available (SANITIZE_LAYER3_WATCHLIST): "
           "judging on context alone. No finding is dropped as a placeholder.")
-    return "(no watch list available — judge on context alone)"
+    return "(no watch list available: judge on context alone)"
 
 
 _TERMS: list[str] | None = None
