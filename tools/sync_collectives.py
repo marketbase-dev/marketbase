@@ -58,6 +58,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lib import connect, discover_instances, lead_id_for_linkedin_url, normalize_linkedin_url  # noqa: E402
+from lib.phones import typed_phone, whatsapp_phone  # noqa: E402
 
 ME = "sync_collectives.py"
 BATCH = 500
@@ -79,11 +80,6 @@ EVENT_SOURCES = {
         attended=lambda r: str(r.get("Checked in") or "").strip().lower() == "yes", attended_at="Check-in Time",
         phone="What is your phone number?"),
 }
-
-
-def phone(v) -> str | None:
-    d = re.sub(r"\D", "", str(v or ""))
-    return f"+{d}" if 7 <= len(d) <= 15 else None
 
 
 def chunks(seq, n=BATCH):
@@ -199,7 +195,7 @@ def stage_events(conn, a) -> int:
             source=f"lead_sources:{stype}", source_ref=sid, first_seen_at=recorded)
         if status and status.lower() not in cfg["status"]:
             n[f"status not mapped: {status}"] += 1
-        p = phone(raw.get(cfg["phone"]))
+        p = typed_phone(raw.get(cfg["phone"]))
         if p:
             phones.append((lead, "phone", p))
     n["events"] = len(events)
@@ -236,7 +232,7 @@ def stage_chats(conn, a) -> int:
     people: dict[str, dict] = {}
     for chat_id, mid, ph, name, left, first in rows:
         p = people.setdefault(mid, {"phone": None, "names": collections.Counter(), "chats": set()})
-        p["phone"] = p["phone"] or phone(ph)
+        p["phone"] = p["phone"] or whatsapp_phone(ph)
         if name and name.strip() and not PHONE_NAME.match(name.strip()):
             p["names"][name.strip()] += 1
         p["chats"].add(chat_id)
@@ -301,7 +297,7 @@ def stage_join_requests(conn, a) -> int:
     members, phones = [], []
     for sid, lead, raw in rows:
         ids = by_name.get(raw.get("group")) or []
-        p = phone(raw.get("phone"))
+        p = whatsapp_phone(raw.get("phone"))
         if len(ids) != 1 or not p:
             n[f"skipped: {len(ids)} groups named {raw.get('group')!r}" if p else "skipped: no number"] += 1
             continue
