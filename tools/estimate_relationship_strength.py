@@ -12,13 +12,19 @@ VERSION.
     comments on the helper's posts    1 comment 15, 2+ comments 25
     the helper's own engagement with them: commented on their posts 20, else reposted them 15, else reacted 10
   shared context (cap 35 for employers, then school and batch on top)
-    same employer at the same time    8 + months//4 per employer (max 25); halved for very large employers
+    same employer at the same time    8 + months//4 per employer (max 25); a huge employer 0 unless the same city (0.3)
     same school, years within 24 months  6;   same YC batch  15;   headline names the helper's companies  +15
   0.2 changes (from the helper's own answers, 2026-12-06; nine labels, so a structural fix and an override, not a refit)
     an employer the helper founded or runs counts 1.5x (the person worked for them)
     shared context that is only institutional (large employer, army, school) and has no interaction is capped at 8
     --labels FILE: the helper's own known / dormant / weak per person overrides the estimate (known >= 40,
     dormant >= 25, weak <= 5)
+  0.3 change (nimo, 2026-12-14: "IDF at the same time should not count as knowing each other ... downscore every huge
+  organization - unless specifically at the same city")
+    a huge employer (more than 10,000 employees on its LinkedIn page in MarketBase `companies`, or a name in BIG)
+    scores 0 unless both positions there name the same city, and then it counts in full. It stays in `why`, marked
+    "not counted". Every shared employer is also returned in `orgs` ({name, url, months, counted}), its LinkedIn page
+    from either person's position, else the one MarketBase company of that exact name.
 
 Dry run by default: prints the ranked table. `--write` records one assertion per person at or above --min-score:
 namespace `network`, key `relationship_strength:<helper lead id>`, value = the score, notes = version, components and
@@ -38,7 +44,7 @@ import re
 import sys
 from pathlib import Path
 
-VERSION = "0.2-draft"
+VERSION = "0.3-draft"
 TOOL = f"estimate_relationship_strength@{VERSION}"
 KEY_PREFIX = "relationship_strength:"
 NOW = 2026 * 12 + 12          # open-ended positions end "now"; only used for month arithmetic
@@ -47,6 +53,9 @@ NOW = 2026 * 12 + 12          # open-ended positions end "now"; only used for mo
 BIG = re.compile(r"(microsoft|google|amazon|ibm|oracle|intel|cisco|meta|facebook|apple|salesforce|sap|"
                  r"armed forces|defense forces|ministry|university|college)", re.I)
 OWN_COMPANIES = re.compile(r"(?!)")
+HUGE = 10_000                 # employees on the LinkedIn page; more than this is a huge organization
+SIZES: dict[str, int] = {}    # lowercased LinkedIn company URL -> employee count (load_orgs)
+NAME_URL: dict[str, str] = {} # lowercased company name -> its one LinkedIn URL in MarketBase (load_orgs)
 
 
 # ── pure helpers (tested without a database) ───────────────────────────────────
@@ -80,11 +89,25 @@ def norm(n):
 
 
 def jobs(p: dict, kind: str):
+    """(normalised name, start, end, name, LinkedIn company URL, city) per position."""
     if kind == "up2data_profile":
-        return [(norm(e.get("company")), ym(e.get("started_at")), ym(e.get("ended_at")) or NOW, e.get("company"))
-                for e in p.get("positions") or []]
+        return [(norm(e.get("company")), ym(e.get("started_at")), ym(e.get("ended_at")) or NOW, e.get("company"),
+                 e.get("company_linkedin_url") or e.get("company_url"), None) for e in p.get("positions") or []]
     return [(norm(e.get("company_name")), ym(e.get("job_start_date")), ym(e.get("job_end_date")) or NOW,
-             e.get("company_name")) for e in p.get("experiences") or []]
+             e.get("company_name"), e.get("company_linkedin_url"), (e.get("job_location") or {}).get("city"))
+            for e in p.get("experiences") or []]
+
+
+def _key(u):
+    return (u or "").lower().split("?")[0].rstrip("/")
+
+
+def org_url(name, *urls):
+    return next((u for u in urls if u), None) or NAME_URL.get((name or "").lower())
+
+
+def is_huge(name, url):
+    return bool(BIG.search(name or "")) or (SIZES.get(_key(url)) or 0) > HUGE
 
 
 def schools(p: dict, kind: str):
@@ -116,25 +139,32 @@ def interaction(c: collections.Counter) -> tuple[int, list[str]]:
     return pts, why
 
 
-def shared_context(hx, he, cx, ce) -> tuple[int, list[str]]:
-    pts, why, seen = 0, [], set()
-    institutional = True              # stays True while every shared employer is a large one and no school is a YC batch
-    for cn, cs, cend, craw in cx:
-        for hn, hs, hend, hraw in hx:
+def shared_context(hx, he, cx, ce) -> tuple[int, list[str], list[dict]]:
+    pts, why, seen, orgs = 0, [], set(), []
+    institutional = True              # stays True while no counted employer is an ordinary one and no school is a YC batch
+    for cn, cs, cend, craw, *cr in cx:
+        for hn, hs, hend, hraw, *hr in hx:
             if cn and hn and (cn == hn or (len(cn) > 3 and (cn in hn or hn in cn))) and cs and hs \
                     and (cn, hn) not in seen:
                 ov = min(cend, hend) - max(cs, hs)
                 if ov >= 6:
                     seen.add((cn, hn))
-                    p = min(25, 8 + ov // 4)
-                    if not BIG.search(craw or ""):
+                    p, tag = min(25, 8 + ov // 4), ""
+                    url = org_url(craw, *(cr[:1] + hr[:1]))
+                    cc, hc = (cr[1:2] or [None])[0], (hr[1:2] or [None])[0]
+                    same_city = bool(cc and hc and cc.strip().lower() == hc.strip().lower())
+                    if is_huge(craw, url):
+                        if same_city:
+                            institutional, tag = False, ", same city"
+                        else:
+                            p, tag = 0, " (large organization, not counted)"
+                    else:
                         institutional = False
-                    if BIG.search(craw or ""):
-                        p //= 2
-                    elif OWN_COMPANIES.search(craw or ""):
-                        p = min(35, p * 3 // 2)
+                        if OWN_COMPANIES.search(craw or ""):
+                            p = min(35, p * 3 // 2)
                     pts += p
-                    why.append(f"{craw} {ov} months together")
+                    why.append(f"{craw} {ov} months together{tag}")
+                    orgs.append({"name": craw, "url": url, "months": ov, "counted": p > 0})
     sch = 0
     for sn, ss, se, deg in ce:
         for hn, hs, hse, hdeg in he:
@@ -150,16 +180,16 @@ def shared_context(hx, he, cx, ce) -> tuple[int, list[str]]:
     total = min(pts, 35) + sch
     if institutional and total:
         total = min(total, 8)         # a shared army unit or school alone does not make two people close
-    return total, why
+    return total, why, orgs
 
 
 def score(c: collections.Counter, hx, he, cx, ce, headline: str | None) -> dict:
     ip, iw = interaction(c)
-    sp, sw = shared_context(hx, he, cx, ce)
+    sp, sw, orgs = shared_context(hx, he, cx, ce)
     if OWN_COMPANIES.search(headline or ""):
         sp = min(35, sp + 15)
         sw.append("headline names the helper's companies")
-    return {"ers": min(100, ip + sp), "interaction": ip, "shared": sp, "why": iw + sw}
+    return {"ers": min(100, ip + sp), "interaction": ip, "shared": sp, "why": iw + sw, "orgs": orgs}
 
 
 def apply_label(r: dict, label: str | None) -> dict:
@@ -215,6 +245,28 @@ def counts_for(keys: set[str], cnt) -> collections.Counter:
 
 
 # ── database side ──────────────────────────────────────────────────────────────
+def load_orgs(cur, hx) -> None:
+    """Fill SIZES and NAME_URL for the helper's employers from MarketBase `companies` (reads only). Only the
+    helper's employers can be shared, so only they are looked up."""
+    urls = sorted({_key(j[4]) for j in hx if len(j) > 4 and j[4]})
+    names = sorted({(j[3] or "").lower() for j in hx if j[3]})
+    cur.execute("""SELECT lower(rtrim(linkedin_url, '/')), lower(name), linkedin_url, employee_count FROM companies
+                    WHERE lower(rtrim(linkedin_url, '/')) = ANY(%s) OR lower(name) = ANY(%s)""", (urls, names))
+    by_name = collections.defaultdict(set)
+    for lu, ln, u, n in cur.fetchall():
+        if lu in urls and n:
+            SIZES[lu] = max(SIZES.get(lu, 0), n)
+        if ln in names and u:
+            by_name[ln].add((u, n))
+    for ln, v in by_name.items():
+        if len(v) == 1:
+            (u, n), = v
+            NAME_URL[ln] = u
+            if n:
+                SIZES.setdefault(_key(u), n)
+
+
+
 def _signal(sigs: dict) -> tuple[str, dict] | tuple[None, None]:
     for kind in ("up2data_profile", "blitz_person"):
         if kind in sigs:
@@ -269,6 +321,7 @@ def compute(cur, helper_url: str, labels: dict | None = None):
     cnt = engagement_counts(activity, by["reactions"], by["comments"])
     hkind, hp = _signal(sig[hid])
     hx, he = (jobs(hp, hkind), schools(hp, hkind)) if hp else ([], [])
+    load_orgs(cur, hx)
     try:
         from sales_nav_network_search import buyer_role
     except ImportError:
