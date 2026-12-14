@@ -280,6 +280,22 @@ def run(conn) -> tuple[int, list[str]]:
                 (parent, other_client, WRITER, "it was the parent after all", OPERATOR))
     check("re-recording a withdrawn link revives the same link", cur.fetchone()[0] == plink and state(plink))
 
+    # ── prospect stages: disqualified is its own type, apart from deferred (122) ──
+    prospect = company("zz-door-prospect", "ZZ Prospect")
+    check("prospect_disqualified is registered for company links",
+          one("SELECT count(*) FROM tag_definitions WHERE namespace = 'relationship' "
+              "AND key = 'prospect_disqualified' AND entity_type = 'company_edge'") == (1,))
+    cur.execute("SELECT set_company_relationship(%s, %s, 'prospect_disqualified', %s, %s, 'direct', false, %s, 'manual')",
+                (prospect, own, WRITER, "ruled out: the company is struggling", OPERATOR))
+    qlink = cur.fetchone()[0]
+    check("recording a disqualified prospect makes a link with a live marker",
+          one("SELECT count(*) FROM assertions WHERE subject_company_edge_id = %s AND namespace = 'relationship' "
+              "AND key = 'prospect_disqualified' AND removed_at IS NULL", (qlink,)) == (1,))
+    lg = legacy(prospect)
+    check("the old table gets one row, prospect_disqualified / direct",
+          len(lg) == 1 and lg[0]["relationship"] == "prospect_disqualified" and lg[0]["scope"] == "direct", lg)
+    legacy_equal("after a disqualified prospect")
+
     # ── nothing deleted ──
     after = counts()
     check("assertions only grew", after[0] > before[0], (before, after))
