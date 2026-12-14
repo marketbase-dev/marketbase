@@ -20,6 +20,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      # main's history was rewritten on 2026-12-14. A branch built on the old
+      # history would bring the removed commits back. Needs fetch-depth: 0.
+      - name: No retired (pre-rewrite) history
+        run: ./scripts/check_retired_history.sh
+
       # The denylist lives in Infisical (secret SANITIZE_DENYLIST, project
       # "Repo Sanitization"), the same copy developers' machines read, so there
       # is one source of truth rather than one per place-that-checks.
@@ -129,6 +134,9 @@ jobs:
 
       - name: Pre-submit denylist sees every line
         run: ./scripts/test_presubmit_layer2.sh
+
+      - name: Retired-history check refuses old branches
+        run: ./scripts/test_check_retired_history.sh
 
       - name: MoltSets client, queue and title test
         run: python3 tools/test_moltsets.py

@@ -1,0 +1,7 @@
+# Commits removed from main's history by a rewrite. A branch that still has one
+# of them as an ancestor was built on the old history, and merging it would put
+# the removed history back. scripts/check_retired_history.sh refuses it.
+# 2026-12-14: main rewritten so that no commit carries a name the denylist
+# exists to keep out (the first old commit is listed; every later old commit
+# descends from it).
+ddcb2c76a533fcc554fb8de4191a56a1c9364a54
