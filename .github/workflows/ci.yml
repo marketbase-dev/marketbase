@@ -127,6 +127,9 @@ jobs:
       - name: Pre-submit placeholder filter
         run: python3 scripts/test_presubmit_layer3.py
 
+      - name: Pre-submit denylist sees every line
+        run: ./scripts/test_presubmit_layer2.sh
+
       - name: MoltSets client, queue and title test
         run: python3 tools/test_moltsets.py
 
