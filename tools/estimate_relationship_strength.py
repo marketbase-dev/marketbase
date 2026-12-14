@@ -19,7 +19,7 @@ VERSION.
     shared context that is only institutional (large employer, army, school) and has no interaction is capped at 8
     --labels FILE: the helper's own known / dormant / weak per person overrides the estimate (known >= 40,
     dormant >= 25, weak <= 5)
-  0.3 change (nimo, 2026-12-14: "IDF at the same time should not count as knowing each other ... downscore every huge
+  0.3 change (2026-12-14, the user: "IDF at the same time should not count as knowing each other ... downscore every huge
   organization - unless specifically at the same city")
     a huge employer (more than 10,000 employees on its LinkedIn page in MarketBase `companies`, or a name in BIG)
     scores 0 unless both positions there name the same city, and then it counts in full. It stays in `why`, marked
