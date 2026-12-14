@@ -55,11 +55,19 @@ EXCLUDE_L1='^(LICENSE|LICENSE-APACHE-2\.0|scripts/presubmit\.sh|\.gitignore)$'
 EXCLUDE_L2='^(LICENSE|LICENSE-APACHE-2\.0|\.gitignore)$'
 EXCLUDE="$EXCLUDE_L1"
 
+# Lines that only LOOK like a credential (documented examples). This filter is
+# for Layer 1 alone. It used to run on every scan, so a denylisted name on any
+# line that also said "placeholder" or "example.com" was dropped unseen, and a
+# client name sat on main in a comment that said "placeholder". Layer 2 sets
+# ALLOW_L1='' and sees every line.
+ALLOW_L1='user:pass@|USER:PASSWORD@|<[a-z-]+>:<[a-z-]+>@|youruser:|:password@|example\.com|placeholder|\$\{|<your-|postgres:postgres@localhost|@localhost:5432|@127\.0\.0\.1'
+ALLOW="$ALLOW_L1"
+
 scan() { # pattern, label
   local hits
   hits=$(printf '%s\n' $FILES | grep -vE "$EXCLUDE" \
     | xargs -I{} grep -HInEi "$1" {} 2>/dev/null \
-    | grep -vEi 'user:pass@|USER:PASSWORD@|<[a-z-]+>:<[a-z-]+>@|youruser:|:password@|example\.com|placeholder|\$\{|<your-|postgres:postgres@localhost|@localhost:5432|@127\.0\.0\.1')
+    | { if [ -n "$ALLOW" ]; then grep -vEi "$ALLOW"; else cat; fi; })
   if [ -n "$hits" ]; then
     if [ "${REDACT_HITS:-}" = "1" ]; then
       # A denylist hit would otherwise print BOTH the term and the whole
@@ -146,8 +154,10 @@ if [ ! -f "$DENY" ] && command -v infisical >/dev/null 2>&1; then
 fi
 
 if [ -f "$DENY" ]; then
-  # Layer 2 also reads this file — see EXCLUDE_L2.
+  # Layer 2 also reads this file — see EXCLUDE_L2. No Layer 1 allowlist: a
+  # denylisted name is a leak whatever else the line says.
   EXCLUDE="$EXCLUDE_L2"
+  ALLOW=''
   while IFS= read -r term; do
     [ -z "$term" ] && continue
     case "$term" in \#*) continue ;; esac
