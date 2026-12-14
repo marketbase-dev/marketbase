@@ -123,6 +123,10 @@ def run(conn) -> tuple[int, list[str]]:
           all(reg.get(k) == "observation" for k in
               ("deals_lost", "selection_sheet_priority", "engagement_roster", "g2_signals")), reg)
     check("tag_definitions registers monitoring/monitor as a decision", reg.get("monitor") == "decision", reg)
+    cur.execute("SELECT key, kind FROM tag_definitions WHERE entity_type='company' AND namespace='helper_network'")
+    hn = dict(cur.fetchall())
+    check("tag_definitions registers the three helper_network company-fit decision keys (121)",
+          all(hn.get(k) == "decision" for k in ("company_gate", "company_fit", "fit_score")), hn)
 
     # ── unclassified rows: every pre-072 writer keeps working ──
     accepted("an unclassified row (no kind) is still accepted", ins, row(co=co, key="legacy"))
