@@ -1,4 +1,4 @@
--- 122_prospect_disqualified.sql — a prospect the operator has ruled out, kept apart from one put off for later (2026-12-14).
+-- 122_prospect_disqualified.sql - a prospect the operator has ruled out, kept apart from one put off for later (2026-12-14).
 --
 -- The house instance's prospect stages (103) had prospect_candidate, prospect and prospect_deferred. Deferred was the
 -- only way to take a company off the prospect list, so "not now" and "not a fit" read the same: a prospect put off
