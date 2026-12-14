@@ -50,8 +50,8 @@ KEY_PREFIX = "relationship_strength:"
 NOW = 2026 * 12 + 12          # open-ended positions end "now"; only used for month arithmetic
 # Employers so large that a shared one says little; the defaults are global, anything region- or client-specific
 # comes in through --large-employers. OWN_COMPANIES matches nothing until --helper-companies names the helper's own.
-BIG = re.compile(r"(microsoft|google|amazon|ibm|oracle|intel|cisco|meta|facebook|apple|salesforce|sap|"
-                 r"armed forces|defense forces|ministry|university|college)", re.I)
+BIG = re.compile(r"\b(microsoft|google|amazon|ibm|oracle|intel|cisco|meta|facebook|apple|salesforce|sap|"
+                 r"armed forces|defense forces|ministry|university|college)\b", re.I)   # whole words: not Sapiens, Metaplane
 OWN_COMPANIES = re.compile(r"(?!)")
 HUGE = 10_000                 # employees on the LinkedIn page; more than this is a huge organization
 SIZES: dict[str, int] = {}    # lowercased LinkedIn company URL -> employee count (load_orgs)
@@ -106,8 +106,11 @@ def org_url(name, *urls):
     return next((u for u in urls if u), None) or NAME_URL.get((name or "").lower())
 
 
-def is_huge(name, url):
-    return bool(BIG.search(name or "")) or (SIZES.get(_key(url)) or 0) > HUGE
+def is_huge(name, *urls):
+    """A name in BIG, or more than HUGE employees on any of the employer's LinkedIn pages (either person's URL, or the
+    one MarketBase company of that name: the two positions may name the same page by slug and by numeric id)."""
+    urls = urls + (NAME_URL.get((name or "").lower()),)
+    return bool(BIG.search(name or "")) or any((SIZES.get(_key(u)) or 0) > HUGE for u in urls if u)
 
 
 def schools(p: dict, kind: str):
@@ -153,7 +156,7 @@ def shared_context(hx, he, cx, ce) -> tuple[int, list[str], list[dict]]:
                     url = org_url(craw, *(cr[:1] + hr[:1]))
                     cc, hc = (cr[1:2] or [None])[0], (hr[1:2] or [None])[0]
                     same_city = bool(cc and hc and cc.strip().lower() == hc.strip().lower())
-                    if is_huge(craw, url):
+                    if is_huge(craw, *(cr[:1] + hr[:1])):
                         if same_city:
                             institutional, tag = False, ", same city"
                         else:

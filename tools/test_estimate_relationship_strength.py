@@ -50,6 +50,13 @@ pts, why, orgs = E.shared_context(army, [], [army[0][:5] + ("haifa ",)], [])
 check(pts == 8 + 24 // 4 and why[0].endswith("same city") and orgs[0]["url"] == army[0][4], f"same city counts in full, {pts} {why}")
 E.SIZES["https://www.linkedin.com/company/exdef"] = 9000
 check(E.shared_context(army, [], [army[0][:4]], [])[0] == 8 + 24 // 4, "10,000 or fewer employees: an ordinary employer")
+other = [army[0][:4] + ("https://www.linkedin.com/company/12345", "Eilat")]   # the same employer by another URL form
+E.SIZES["https://www.linkedin.com/company/exdef"] = 12000
+check(E.shared_context(army, [], other, [])[0] == 0, "huge by the helper's URL when the candidate's URL differs")
+for small in ("Sapiens", "Metaplane", "Intellicheck", "Pineapple Labs"):
+    j = [(E.norm(small), E.ym("2010-01"), E.ym("2012-01"), small)]
+    check(E.shared_context(j, [], j, [])[0] == 8 + 24 // 4, f"{small} is not a huge employer (whole words only)")
+check(E.is_huge("Israel Defense Forces") and E.is_huge("Intel Corporation") and E.is_huge("SAP"), "BIG still matches whole names")
 E.SIZES.clear()
 E.NAME_URL["acme labs"] = "https://www.linkedin.com/company/acme-labs"
 check(E.shared_context(acme, [], acme, [])[2][0]["url"] == "https://www.linkedin.com/company/acme-labs", "URL by the one MarketBase name")
