@@ -39,7 +39,32 @@ check(E.interaction(counter(helper_reposted=1, helper_reacted_to=3))[0] == 15, "
 acme = [(E.norm("Acme Labs"), E.ym("2020-01"), E.ym("2022-01"), "Acme Labs")]
 check(E.shared_context(acme, [], acme, [])[0] == 8 + 24 // 4, "small employer overlap")
 big = [(E.norm("Microsoft"), E.ym("2020-01"), E.ym("2022-01"), "Microsoft")]
-check(E.shared_context(big, [], big, [])[0] == (8 + 24 // 4) // 2, "very large employer is halved")
+check(E.shared_context(big, [], big, [])[0] == 0, "a huge employer with no city counts nothing (0.3)")
+_, why, orgs = E.shared_context(big, [], big, [])
+check(why == ["Microsoft 24 months together (large organization, not counted)"] and orgs[0]["counted"] is False, f"marked, {why}")
+# 0.3: size from MarketBase decides "huge"; the same city on both positions counts it in full; the org carries its URL
+army = [(E.norm("Example Defense"), E.ym("2010-01"), E.ym("2012-01"), "Example Defense", "https://www.linkedin.com/company/exdef/", "Haifa")]
+E.SIZES["https://www.linkedin.com/company/exdef"] = 12000
+check(E.shared_context(army, [], [army[0][:5] + ("Eilat",)], [])[0] == 0, "huge employer, different cities: 0")
+pts, why, orgs = E.shared_context(army, [], [army[0][:5] + ("haifa ",)], [])
+check(pts == 8 + 24 // 4 and why[0].endswith("same city") and orgs[0]["url"] == army[0][4], f"same city counts in full, {pts} {why}")
+E.SIZES["https://www.linkedin.com/company/exdef"] = 9000
+check(E.shared_context(army, [], [army[0][:4]], [])[0] == 8 + 24 // 4, "10,000 or fewer employees: an ordinary employer")
+other = [army[0][:4] + ("https://www.linkedin.com/company/12345", "Eilat")]   # the same employer by another URL form
+E.SIZES["https://www.linkedin.com/company/exdef"] = 12000
+check(E.shared_context(army, [], other, [])[0] == 0, "huge by the helper's URL when the candidate's URL differs")
+for small in ("Sapling Works", "Metalworks Example", "Intelligent Widgets", "Pineapple Labs"):
+    j = [(E.norm(small), E.ym("2010-01"), E.ym("2012-01"), small)]
+    check(E.shared_context(j, [], j, [])[0] == 8 + 24 // 4, f"{small} is not a huge employer (whole words only)")
+check(E.is_huge("Israel Defense Forces") and E.is_huge("Intel Corporation") and E.is_huge("SAP"), "BIG still matches whole names")
+_big = E.BIG
+E.BIG = E.big_regex("acme giant|example corp")          # --large-employers extends the list and keeps whole words
+check(E.is_huge("Acme Giant Inc") and E.is_huge("Microsoft") and not E.is_huge("Sapling Works"), "--large-employers terms")
+E.BIG = _big
+E.SIZES.clear()
+E.NAME_URL["acme labs"] = "https://www.linkedin.com/company/acme-labs"
+check(E.shared_context(acme, [], acme, [])[2][0]["url"] == "https://www.linkedin.com/company/acme-labs", "URL by the one MarketBase name")
+E.NAME_URL.clear()
 apart = [(E.norm("Acme Labs"), E.ym("2023-01"), E.ym("2024-01"), "Acme Labs")]
 check(E.shared_context(acme, [], apart, [])[0] == 0, "no overlap in time, no points")
 sch = [(E.norm("Example University"), E.ym("2007"), E.ym("2011"), "BSc")]
@@ -100,9 +125,9 @@ check(F.summary([{"category": "investor", "name": "a", "title": "t", "company": 
 hx = [("peer", 2020 * 12 + 1, 2022 * 12 + 1, "Peer"), ("idf", 2010 * 12, 2013 * 12, "Israel Defense Forces")]
 E.OWN_COMPANIES = E.re.compile("peer", E.re.I)
 cx_army = [("idf", 2010 * 12, 2013 * 12, "Israel Defense Forces")]
-pts, _ = E.shared_context(hx, [], cx_army, [])
+pts, *_ = E.shared_context(hx, [], cx_army, [])
 check(pts <= 8, f"army overlap alone is capped at 8, got {pts}")
-pts_own, _ = E.shared_context(hx, [], [("peer", 2020 * 12 + 1, 2022 * 12 + 1, "Peer")], [])
+pts_own, *_ = E.shared_context(hx, [], [("peer", 2020 * 12 + 1, 2022 * 12 + 1, "Peer")], [])
 check(pts_own == 22 * 3 // 2 or pts_own == min(35, (8 + 24 // 4) * 3 // 2), f"own-company overlap counts 1.5x, got {pts_own}")
 E.OWN_COMPANIES = E.re.compile(r"(?!)")
 r = {"ers": 14, "why": ["x"]}
