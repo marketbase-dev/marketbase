@@ -21,7 +21,9 @@ For each active `outbound_operators` row on a messaging channel (`whatsapp`) tha
                {"picture": null}.
 
 Every provider object is stored raw on the row it creates, and the run commits per page, so a
-killed run resumes where it stopped. Leads are never created; people link to leads through
+killed run resumes where it stopped. A chat the provider no longer has (HTTP 404 on its attendees
+or messages, e.g. an exported `export:whatsapp:...` chat) is skipped with a warning and left
+unstamped, the run goes on, and the skips are listed at the end; any other error still fails. Leads are never created; people link to leads through
 `lead_identities` (kind `whatsapp`) elsewhere.
 
 Unipile credentials come from the instance's own scope: UNIPILE_BASE_SERVER +
@@ -69,6 +71,11 @@ def scrub(v):
     return v
 
 
+class NotFound(RuntimeError):
+    """The provider has no such resource (HTTP 404). Per-chat stages skip the chat on this; every
+    other provider error stays a plain RuntimeError and fails the stage as before."""
+
+
 class Unipile:
     def __init__(self, env: dict):
         if env.get("UNIPILE_ACCESS_TOKEN") and env.get("UNIPILE_BASE_SERVER"):
@@ -76,7 +83,9 @@ class Unipile:
         elif env.get("UNIPILE_API_KEY") and env.get("UNIPILE_BASE_URL"):
             self.base, self.key = env["UNIPILE_BASE_URL"].rstrip("/"), env["UNIPILE_API_KEY"]
         else:
-            raise SystemExit("no Unipile credentials in this instance's scope")
+            # RuntimeError, not SystemExit: main() catches Exception per instance, and a
+            # SystemExit here ended the whole --all run without a FAILED line.
+            raise RuntimeError("no Unipile credentials in this instance's scope")
         self.calls = 0
 
     def get(self, path: str, **qs) -> dict:
@@ -91,6 +100,8 @@ class Unipile:
                     return scrub(json.loads(r.read()))
             except urllib.error.HTTPError as e:
                 err = f"HTTP {e.code} {e.read()[:200].decode(errors='ignore')}"
+                if e.code == 404:
+                    raise NotFound(f"{path}: {err}") from None
                 if e.code not in (429, 500, 502, 503, 504):
                     break
             except Exception as e:  # noqa: BLE001  transport errors on long runs
@@ -173,7 +184,14 @@ def sync_chats(conn, u: Unipile, op: dict) -> dict:
 
 
 # ── 2. members ─────────────────────────────────────────────────────────────────
-def sync_members(conn, u: Unipile, op: dict, max_chats: int | None) -> dict:
+def skip(n: collections.Counter, skips: list, stage: str, pcid: str, e: Exception) -> None:
+    """Record one chat the provider no longer has: a warning now, a line in the end-of-run list."""
+    n["skipped (not found)"] += 1
+    skips.append((stage, pcid, str(e)[:200]))
+    print(f"    {stage}: chat {pcid} SKIPPED, not found at the provider: {str(e)[:200]}", flush=True)
+
+
+def sync_members(conn, u: Unipile, op: dict, max_chats: int | None, skips: list) -> dict:
     cur = conn.cursor()
     cur.execute("""SELECT id, provider_chat_id FROM operator_chats WHERE operator_id = %s
                      AND (members_synced_at IS NULL OR last_activity_at > members_synced_at)
@@ -182,15 +200,22 @@ def sync_members(conn, u: Unipile, op: dict, max_chats: int | None) -> dict:
     n = collections.Counter()
     for i, (chat_id, pcid) in enumerate(todo, 1):
         seen: dict[str, dict] = {}
-        for page in u.pages(f"/api/v1/chats/{pcid}/attendees"):
-            for a in page:
-                pid = a.get("provider_id")
-                if not pid:
-                    continue
-                # One person can be listed twice: once under the saved name, once as a number.
-                prev = seen.get(pid)
-                if prev is None or (PHONE_NAME.match(prev.get("name") or "") and not PHONE_NAME.match(a.get("name") or "")):
-                    seen[pid] = a
+        # A chat the provider no longer has (404) is skipped and not stamped synced: nothing was
+        # read, so nobody is marked left, and the next run asks again. One such chat stopped the
+        # whole instance from 2026-11-26 (an exported chat), so no message landed after it.
+        try:
+            for page in u.pages(f"/api/v1/chats/{pcid}/attendees"):
+                for a in page:
+                    pid = a.get("provider_id")
+                    if not pid:
+                        continue
+                    # One person can be listed twice: once under the saved name, once as a number.
+                    prev = seen.get(pid)
+                    if prev is None or (PHONE_NAME.match(prev.get("name") or "") and not PHONE_NAME.match(a.get("name") or "")):
+                        seen[pid] = a
+        except NotFound as e:
+            skip(n, skips, "members", pcid, e)
+            continue
         for pid, a in seen.items():
             spec = a.get("specifics") or {}
             phone = spec.get("phone_number") if spec.get("phone_number") not in (None, "hidden") else None
@@ -235,7 +260,7 @@ def message_chats(cur, op: dict) -> list[tuple]:
     return cur.fetchall()
 
 
-def sync_messages(conn, u: Unipile, op: dict, max_chats: int | None) -> dict:
+def sync_messages(conn, u: Unipile, op: dict, max_chats: int | None, skips: list) -> dict:
     cur = conn.cursor()
     todo = message_chats(cur, op)
     todo = todo[:max_chats] if max_chats else todo
@@ -246,6 +271,9 @@ def sync_messages(conn, u: Unipile, op: dict, max_chats: int | None) -> dict:
         try:
             n["stored"] += chat_messages(conn, cur, u, op, chat_id, pcid, complete)
             n["chats"] += 1
+        except NotFound as e:
+            conn.rollback()
+            skip(n, skips, "messages", pcid, e)
         except Exception as e:  # noqa: BLE001
             conn.rollback()
             n["failed"] += 1
@@ -315,20 +343,25 @@ def run(client: str, only: set[str], max_chats: int | None) -> int:
         print(f"{client}: no active messaging operator with an operator_sync_policy row; nothing to sync")
         return 0
     u = Unipile(env)
+    skips: list[tuple[str, str, str]] = []
     for op in ops:
         print(f"{client} / {op['name']} ({op['channel']}): direct={op['store_direct']} "
               f"groups={op['store_groups']} backfill={op['backfill']}", flush=True)
         if "chats" in only:
             print("  chats:", sync_chats(conn, u, op), flush=True)
         if "members" in only:
-            print("  members:", sync_members(conn, u, op, max_chats), flush=True)
+            print("  members:", sync_members(conn, u, op, max_chats, skips), flush=True)
         if "messages" in only:
-            print("  messages:", sync_messages(conn, u, op, max_chats), flush=True)
+            print("  messages:", sync_messages(conn, u, op, max_chats, skips), flush=True)
         if "pictures" in only:
             print("  pictures:", sync_pictures(conn, u, op, max_chats), flush=True)
     conn.close()
     print(f"{client}: {u.calls} Unipile calls")
-    return 0
+    if skips:
+        print(f"{client}: skipped {len(skips)} chat(s) not found at the provider:", flush=True)
+        for stage, pcid, _ in skips:
+            print(f"    {stage}: {pcid}", flush=True)
+    return len(skips)
 
 
 def main() -> int:
@@ -340,13 +373,17 @@ def main() -> int:
     ap.add_argument("--max-chats", type=int, help="cap chats per stage (a smoke test)")
     a = ap.parse_args()
     only = {x.strip() for x in a.only.split(",")}
-    failed = 0
+    failed, skipped = 0, {}
     for client in ([a.client] if a.client else discover_instances()):
         try:
-            run(client, only, a.max_chats)
+            if n := run(client, only, a.max_chats):
+                skipped[client] = n
         except Exception as e:  # noqa: BLE001  one instance must not stop the rest
             failed += 1
             print(f"{client}: FAILED {type(e).__name__}: {e}", flush=True)
+    if skipped:
+        # A skip is not a failure (the exit code stays 0), but it is never silent.
+        print("chats skipped as not found: " + ", ".join(f"{c} {k}" for c, k in skipped.items()), flush=True)
     return 1 if failed else 0
 
 
