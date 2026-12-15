@@ -9,7 +9,7 @@ VERSION.
 
   interaction (cap 100 with the rest)
     reactions to the helper's posts   1 post 8, 2 posts 12, 3-5 posts 16, 6+ posts 20
-    comments on the helper's posts    1 comment 15, 2+ comments 25
+    comments on the helper's posts    1 comment 15, 2+ comments 25 (each comment and each reply in a thread is one)
     the helper's own engagement with them: commented on their posts 20, else reposted them 15, else reacted 10
   shared context (cap 35 for employers, then school and batch on top)
     same employer at the same time    8 + months//4 per employer (max 25); a huge employer 0 unless the same city (0.3)
@@ -25,6 +25,8 @@ VERSION.
     scores 0 unless both positions there name the same city, and then it counts in full. It stays in `why`, marked
     "not counted". Every shared employer is also returned in `orgs` ({name, url, months, counted}), its LinkedIn page
     from either person's position, else the one MarketBase company of that exact name.
+  0.3.1 (2026-12-14) an `up2data_profile` position takes its city from its own `location.city`; before, only
+    `blitz_person` positions had a city, so the same-city exception never fired for that work history. Weights unchanged.
 
 Dry run by default: prints the ranked table. `--write` records one assertion per person at or above --min-score:
 namespace `network`, key `relationship_strength:<helper lead id>`, value = the score, notes = version, components and
@@ -44,7 +46,7 @@ import re
 import sys
 from pathlib import Path
 
-VERSION = "0.3-draft"
+VERSION = "0.3.1-draft"
 TOOL = f"estimate_relationship_strength@{VERSION}"
 KEY_PREFIX = "relationship_strength:"
 NOW = 2026 * 12 + 12          # open-ended positions end "now"; only used for month arithmetic
@@ -100,8 +102,11 @@ def norm(n):
 def jobs(p: dict, kind: str):
     """(normalised name, start, end, name, LinkedIn company URL, city) per position."""
     if kind == "up2data_profile":
+        # This payload's position carries its own place: location {raw, city, region, country} (0.3.1; it was read as
+        # None, so the huge-employer same-city exception never fired for work history of this kind).
         return [(norm(e.get("company")), ym(e.get("started_at")), ym(e.get("ended_at")) or NOW, e.get("company"),
-                 e.get("company_linkedin_url") or e.get("company_url"), None) for e in p.get("positions") or []]
+                 e.get("company_linkedin_url") or e.get("company_url"), (e.get("location") or {}).get("city"))
+                for e in p.get("positions") or []]
     return [(norm(e.get("company_name")), ym(e.get("job_start_date")), ym(e.get("job_end_date")) or NOW,
              e.get("company_name"), e.get("company_linkedin_url"), (e.get("job_location") or {}).get("city"))
             for e in p.get("experiences") or []]
@@ -138,7 +143,7 @@ def interaction(c: collections.Counter) -> tuple[int, list[str]]:
         why.append(f"reacted to {r} of the helper's posts")
     if cm:
         pts += 15 if cm == 1 else 25
-        why.append(f"commented on {cm} of the helper's posts")
+        why.append(f"left {cm} comment{'' if cm == 1 else 's'} on the helper's posts")   # comments and replies, one by one
     if c["helper_commented_on"]:
         pts += 20
         why.append(f"the helper commented on their posts ({c['helper_commented_on']})")
