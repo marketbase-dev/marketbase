@@ -267,8 +267,12 @@ export INFISICAL_CLIENT_SECRET=...
 Or run any tool under the Infisical CLI, which injects secrets as env vars:
 
 ```bash
-infisical run --env=prod -- python3 tools/qualify_cohort.py
+infisical run --projectId "$INFISICAL_PROJECT_ID" --env=prod -- python3 tools/qualify_cohort.py
 ```
+
+Pass `--projectId` explicitly. A CLI authenticated as a machine identity does not
+read `.infisical.json` and stops with "Project ID is required when using machine
+identity"; with a personal `infisical login` it is optional but harmless.
 
 Secrets can be scoped per instance, so `DATABASE_URL` differs between your
 MarketBase instances without any code change. See `tools/lib/secrets.py`.

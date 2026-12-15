@@ -48,7 +48,8 @@ python3 tools/register_operator.py --client "<instance>" --list                 
 ```
 
 Run every command below from the MarketBase checkout (`git pull` it first), with the secrets in the
-environment (`infisical run -- ...`, or your own `env` wrapper). More than one LinkedIn operator on the
+environment (`infisical run --projectId <id> -- ...`, or your own `env` wrapper; a machine identity
+needs the `--projectId`). More than one LinkedIn operator on the
 instance: add `--operator "<display name>"` to the sync stages and `--operator-name` to the connections
 import.
 

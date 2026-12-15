@@ -116,7 +116,8 @@ def ensure_vault_project(client: str) -> dict:
 
     r = run_infisical("sm", "projects", "list", "-o", "json", "--silent")
     if r.returncode != 0:
-        sys.exit(f"could not list Infisical projects (are you logged in? `infisical login`):\n"
+        sys.exit(f"could not list Infisical projects (is the CLI authenticated, by a login "
+                 f"or a machine identity?):\n"
                  f"{r.stderr.strip()[-400:]}")
     projects = json.loads(r.stdout)
     if isinstance(projects, dict):
@@ -136,7 +137,9 @@ def ensure_vault_project(client: str) -> dict:
                           "-o", "json", "--silent")
         if r.returncode != 0:
             sys.exit(f"could not create the Infisical project {client!r}:\n"
-                     f"{(r.stderr or r.stdout).strip()[-400:]}")
+                     f"{(r.stderr or r.stdout).strip()[-400:]}\n"
+                     f"A read-only machine identity cannot create projects: create it in the "
+                     f"Infisical app, give this machine's identities access to it, and re-run.")
         out = json.loads(r.stdout)
         proj = out.get("project", out)
         print(f"  ✓ Created Infisical project: {proj['id'][:8]}…", flush=True)

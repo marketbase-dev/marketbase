@@ -21,7 +21,10 @@ Set these once, then every tool picks secrets up automatically:
 Or run any tool under the Infisical CLI, which injects secrets as env vars and
 needs nothing from this module:
 
-    infisical run --env=prod -- python3 tools/qualify_cohort.py
+    infisical run --projectId "$INFISICAL_PROJECT_ID" --env=prod -- python3 tools/qualify_cohort.py
+
+(`--projectId` is required when the CLI runs as a machine identity: it does not
+read `.infisical.json` then.)
 
 ## Multi-instance secrets
 
