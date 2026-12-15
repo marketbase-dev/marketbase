@@ -71,6 +71,55 @@ sch = [(E.norm("Example University"), E.ym("2007"), E.ym("2011"), "BSc")]
 sch2 = [(E.norm("Example University"), E.ym("2008"), E.ym("2012"), "BSc")]
 check(E.shared_context([], sch, [], sch2)[0] == 6, "same school, same years")
 
+# 0.3.1: an Up2Data position carries its city in location.city, so the same-city exception works for it too
+up = {"positions": [{"company": "Gamma Widgets", "started_at": "2010-01", "ended_at": "2012-01",
+                     "company_url": "https://www.linkedin.com/company/gamma-widgets/",
+                     "location": {"raw": "Springfield, Example State", "city": "Springfield", "country": "Exampleland"}},
+                    {"company": "Acme Labs", "started_at": "2020-01", "ended_at": None}]}
+uj = E.jobs(up, "up2data_profile")
+check(uj[0][5] == "Springfield" and uj[1][5] is None, f"city from the position's location, None when absent: {uj}")
+E.SIZES["https://www.linkedin.com/company/gamma-widgets"] = 12000
+gw = [(E.norm("Gamma Widgets"), E.ym("2010-01"), E.ym("2012-01"), "Gamma Widgets", "https://www.linkedin.com/company/gamma-widgets/", "springfield")]
+pts, why, _ = E.shared_context(gw, [], uj[:1], [])
+check(pts == 8 + 24 // 4 and why[0].endswith("same city"), f"an Up2Data position in the same city counts in full, {pts} {why}")
+E.SIZES.clear()
+
+# load_orgs: sizes by LinkedIn URL, and a URL for a name only when exactly one MarketBase company has it
+class FakeCur:
+    def __init__(self, rows):
+        self.rows, self.sql, self.args = rows, None, None
+
+    def execute(self, sql, args):
+        self.sql, self.args = sql, args
+
+    def fetchall(self):
+        return self.rows
+
+
+hx_orgs = [(E.norm("Gamma Widgets"), 1, 2, "Gamma Widgets", "https://www.linkedin.com/company/Gamma-Widgets/"),
+           (E.norm("Acme Labs"), 1, 2, "Acme Labs"),                          # a position with no URL at all
+           (E.norm("Twin Widgets"), 1, 2, "Twin Widgets", None, "Springfield")]
+cur = FakeCur([
+    ("https://www.linkedin.com/company/gamma-widgets", "gamma widgets", "https://www.linkedin.com/company/gamma-widgets/", 12000),
+    ("https://www.linkedin.com/company/gamma-widgets", "gamma widgets", "https://www.linkedin.com/company/gamma-widgets/", 9000),
+    ("https://www.linkedin.com/company/acme-labs", "acme labs", "https://www.linkedin.com/company/acme-labs", 40),
+    ("https://www.linkedin.com/company/twin-a", "twin widgets", "https://www.linkedin.com/company/twin-a", 20000),
+    ("https://www.linkedin.com/company/twin-b", "twin widgets", "https://www.linkedin.com/company/twin-b", 30),
+])
+E.SIZES.clear(); E.NAME_URL.clear()
+E.load_orgs(cur, hx_orgs)
+check(cur.args == (["https://www.linkedin.com/company/gamma-widgets"], ["acme labs", "gamma widgets", "twin widgets"]),
+      f"looks up the helper's URLs (normalised) and names (lowercased): {cur.args}")
+check(E.SIZES["https://www.linkedin.com/company/gamma-widgets"] == 12000, f"the largest count of a URL wins: {E.SIZES}")
+check(E.NAME_URL.get("acme labs") == "https://www.linkedin.com/company/acme-labs"
+      and E.SIZES.get("https://www.linkedin.com/company/acme-labs") == 40, "one company of that name: its URL and size")
+check("twin widgets" not in E.NAME_URL and not any("twin" in k for k in E.SIZES), "two companies of one name: neither is used")
+check(E.is_huge("Gamma Widgets", "https://www.linkedin.com/company/gamma-widgets/") and not E.is_huge("Acme Labs"),
+      "is_huge reads what load_orgs filled")
+E.SIZES.clear(); E.NAME_URL.clear()
+E.load_orgs(FakeCur([]), [])
+check(E.SIZES == {} and E.NAME_URL == {}, "a helper with no positions fills nothing")
+
 # identifiers: a vanity URL and a URN match the same person only through shared tokens
 check(E.toks(LI + "Jane-Doe") == {"jane-doe"}, "slug lowercased")
 check("acoaaa123" in E.toks("ACoAAA123"), "URN lowercased")
