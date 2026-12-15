@@ -147,6 +147,9 @@ jobs:
       - name: Unipile paging, cache and secret lookup
         run: python3 tools/test_unipile_paging.py
 
+      - name: Chat sync skips a chat the provider no longer has
+        run: python3 tools/test_chat_sync_skips_missing_chat.py
+
       - name: Relationship strength and light company fit (no database, no network)
         run: python3 tools/test_estimate_relationship_strength.py
 
