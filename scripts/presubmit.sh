@@ -59,7 +59,7 @@ EXCLUDE="$EXCLUDE_L1"
 # for Layer 1 alone. It used to run on every scan, so a denylisted name on any
 # line that also said "placeholder" or "example.com" was dropped unseen, and a
 # client name sat on main in a comment that said "placeholder". Layer 2 sets
-# ALLOW_L1='' and sees every line.
+# ALLOW='' and sees every line.
 ALLOW_L1='user:pass@|USER:PASSWORD@|<[a-z-]+>:<[a-z-]+>@|youruser:|:password@|example\.com|placeholder|\$\{|<your-|postgres:postgres@localhost|@localhost:5432|@127\.0\.0\.1'
 ALLOW="$ALLOW_L1"
 

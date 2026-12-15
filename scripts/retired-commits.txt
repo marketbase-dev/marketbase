@@ -1,0 +1,11 @@
+# Commits removed from main's history by a rewrite. A branch that still has one
+# of them as an ancestor was built on the retired history, and merging it would
+# put the removed commits back. scripts/check_retired_history.sh refuses it.
+#
+# 2026-12-14: main was rewritten from ddcb2c7 onward so that no commit carries a
+# name the denylist keeps out. Every removed commit descends from ddcb2c7.
+ddcb2c76a533fcc554fb8de4191a56a1c9364a54
+# A first, wider rewrite the same day (pushed for about an hour) also changed
+# every signed commit back to 2026-10-28. It was replaced by the narrow one
+# above. Every commit of it descends from this one.
+cb870205765052906208ca32dce3645374d6daea
