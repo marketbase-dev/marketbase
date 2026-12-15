@@ -12,7 +12,7 @@ CONVENTIONS.md). The write side lives in `acme-propose-reply` (it tags the
 flag + parks the draft when it hits a Alex-decision lead).
 
 Usage:
-  set -a; source ~/.env.Acme; set +a
+  # secrets: --client resolves them from Infisical (lib.load_client_env); no env file
   python3 pending_decisions_report.py --client Acme
 """
 from __future__ import annotations

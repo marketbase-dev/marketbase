@@ -18,7 +18,7 @@ Default target set = every `they:replied` lead whose URL is vanity AND whose
 with --where or --lead-file.
 
 Usage:
-    set -a; source ~/.env; source ~/.env.Acme; set +a
+    # secrets: --client resolves them from Infisical (lib.load_client_env); no env file
     python3 backfill_urn_from_enrich.py --client Acme [--limit N] [--refresh] [--dry-run]
 """
 from __future__ import annotations
