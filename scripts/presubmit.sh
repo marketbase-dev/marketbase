@@ -139,7 +139,9 @@ if [ ! -f "$DENY" ]; then
 fi
 
 # Last resort and the intended path: pull it from Infisical. Uses whatever
-# login this machine already has, so there is nothing extra to distribute.
+# Infisical auth this machine already has (a login or a machine identity; the
+# explicit --projectId below is what a machine identity needs), so there is
+# nothing extra to distribute.
 if [ ! -f "$DENY" ] && command -v infisical >/dev/null 2>&1; then
   _dl=$(infisical secrets get SANITIZE_DENYLIST \
           --projectId "${SANITIZE_PROJECT_ID:-${INFISICAL_TEAM_PROJECT_ID:-d2dbbd59-447f-4fc2-98d2-6ab0acded9fe}}" \
@@ -192,8 +194,9 @@ else
     echo "         NOT run, so client and person names were NOT checked."
     echo "         Tried: \$SANITIZE_DENYLIST, \$SANITIZE_DENYLIST_FILE, a local"
     echo "         .sanitize-denylist, and Infisical."
-    echo "         Locally: run 'infisical login' (secret SANITIZE_DENYLIST in"
-    echo "         the 'Repo Sanitization' project)."
+    echo "         Locally: the infisical CLI must be able to read secret"
+    echo "         SANITIZE_DENYLIST in the 'Repo Sanitization' project: a login,"
+    echo "         or a machine identity that was added to that project."
     echo "         In CI:   check the Infisical machine-identity auth step."
     echo "         Override with: git commit --no-verify"
     echo
