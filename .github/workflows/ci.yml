@@ -260,6 +260,12 @@ jobs:
           export MARKETBASE_URL="postgresql://postgres:postgres@localhost:5432/postgres"
           python3 scripts/check_merge_lead.py
 
+      # 124: missions, attempts and touchpoints; every stage move leaves a stage_changes row.
+      - name: Missions, attempts and touchpoints behave (124)
+        run: |
+          export MARKETBASE_URL="postgresql://postgres:postgres@localhost:5432/postgres"
+          python3 scripts/check_missions.py
+
       # 106: replacing a profile field records the replaced value; filling an empty one does not.
       - name: Lead field changes are audited (106)
         run: |

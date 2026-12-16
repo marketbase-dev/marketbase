@@ -9,7 +9,7 @@ What it proves:
   * lead_identity_claim() writes a lead_identity_conflicts row on the duplicate
     outcome and still lands the tag pair; the pair shows in lead_merge_queue;
   * merge_lead() refuses: no shared URN, the same row, an already-merged row;
-  * a merge re-points every one of the 17 moved columns and stamps merged_from_,
+  * a merge re-points every one of the 18 moved columns and stamps merged_from_,
     leaves colliding rows (and the dup's own duplicate tag pair) on the dup, moves
     identities as non-primary, clears the dup's identity columns, fills the
     keeper's NULLs without overwriting, resolves the conflict, records lead_merges,
@@ -39,7 +39,7 @@ URN = "ACoAA" + "MERGE" * 7 + "01"
 URN_OTHER = "ACoAA" + "MERGE" * 7 + "02"
 IN = "https://www.linkedin.com/in/"
 
-# The 17 columns merge_lead() moves, plus the ones it handles itself.
+# The 18 columns merge_lead() moves, plus the ones it handles itself.
 MOVES = [
     ("enrichment_calls", "lead_id"), ("lead_sources", "lead_id"),
     ("lead_qualifications", "lead_id"), ("campaign_members", "lead_id"),
@@ -49,6 +49,7 @@ MOVES = [
     ("lead_meetings", "lead_id"), ("signals", "subject_lead_id"),
     ("assertions", "subject_lead_id"), ("targets", "lead_id"),
     ("lead_touches", "lead_id"), ("crm_leads", "lead_id"), ("crm_contacts", "lead_id"),
+    ("missions", "lead_id"),
 ]
 SPECIAL = {("lead_identities", "lead_id"), ("lead_identity_conflicts", "lead_id"),
            ("lead_identity_conflicts", "owner_lead_id"), ("lead_merges", "dup_id"),
@@ -188,6 +189,11 @@ def run(conn) -> tuple[int, list[str]]:
                     "VALUES (%s, now(), 'fixture', 'call', 'fixture')", (lid,))
         cur.execute("INSERT INTO crm_leads (id, lead_id) VALUES (%s, %s)", ("fixture-lead-" + suffix, lid))
         cur.execute("INSERT INTO crm_contacts (id, lead_id) VALUES (%s, %s)", ("fixture-contact-" + suffix, lid))
+        cur.execute("INSERT INTO missions (lead_id, kind, stage, opened_by) "
+                    "VALUES (%s, 'prospect', 'found', 'fixture')", (lid,))                                    # *
+        if suffix == "d":   # only the dup is a connector: this one moves
+            cur.execute("INSERT INTO missions (lead_id, kind, stage, opened_by) "
+                        "VALUES (%s, 'connector', 'willing', 'fixture')", (lid,))
 
     children(keeper, "k")
     children(dup, "d")
@@ -195,7 +201,8 @@ def run(conn) -> tuple[int, list[str]]:
     # (lead_conversations differ by provider_chat_id but collide on (operator_id, lead_id, channel))
     COLLIDE = {"campaign_members.lead_id": 1, "lead_tags.lead_id": 3,   # shared + the duplicate pair
                "lead_signals.lead_id": 1, "lead_conversations.lead_id": 1,
-               "assertions.subject_lead_id": 1, "targets.lead_id": 1}
+               "assertions.subject_lead_id": 1, "targets.lead_id": 1,
+               "missions.lead_id": 1}                                   # the prospect mission of each
 
     # ── refusals ──────────────────────────────────────────────────────────────
     check("refuses a pair with no shared URN",
