@@ -84,7 +84,7 @@ def run(conn) -> tuple[int, list[str]]:
 
     def history(col, rid):
         cur.execute(f"SELECT from_stage, to_stage, changed_by, reason, touchpoint_id FROM stage_changes "
-                    f"WHERE {col} = %s ORDER BY recorded_at, changed_at", (rid,))
+                    f"WHERE {col} = %s ORDER BY recorded_at", (rid,))
         return cur.fetchall()
 
     cur.execute("SELECT set_config('marketbase.actor', 'check_missions', true)")
@@ -121,6 +121,31 @@ def run(conn) -> tuple[int, list[str]]:
           history("mission_id", m_dana)[-1])
     cur.execute("UPDATE missions SET notes = 'x', stage = 'replied' WHERE id = %s", (m_dana,))
     check("an update that does not move the stage records nothing", len(history("mission_id", m_dana)) == 3)
+    # ── restating the same author, reason, touchpoint and time on two moves running ──
+    same = "stage_reason = 'same words', stage_touchpoint_id = %s, stage_changed_by = 'operator', " \
+           "stage_changed_at = '2026-01-05 10:00+00'"
+    cur.execute(f"UPDATE missions SET stage = 'meeting_booked', {same} WHERE id = %s", (tp, m_dana))
+    cur.execute(f"UPDATE missions SET stage = 'met', {same} WHERE id = %s", (tp, m_dana))
+    cur.execute("SELECT to_stage, changed_by, reason, touchpoint_id, changed_at = '2026-01-05 10:00+00' "
+                "FROM stage_changes WHERE mission_id = %s ORDER BY recorded_at DESC LIMIT 2", (m_dana,))
+    check("an author, reason, touchpoint and time restated unchanged on the next move are kept as stated",
+          cur.fetchall() == [("met", "operator", "same words", tp, True),
+                             ("meeting_booked", "operator", "same words", tp, True)])
+    cur.execute("UPDATE missions SET stage = 'qualifying' WHERE id = %s", (m_dana,))
+    check("the move after that, restating nothing, still inherits nothing",
+          history("mission_id", m_dana)[-1] == ("met", "qualifying", "check_missions", None, None),
+          history("mission_id", m_dana)[-1])
+    check("several moves in one transaction keep distinct, ordered record times",
+          one("SELECT count(DISTINCT recorded_at) = count(*) FROM stage_changes WHERE mission_id = %s", (m_dana,)))
+    check("a stage's reason, author or time cannot be edited without a stage move",
+          [raises("UPDATE missions SET stage_reason = 'rewritten' WHERE id = %s", (m_dana,)),
+           raises("UPDATE missions SET stage_changed_by = 'someone else' WHERE id = %s", (m_dana,)),
+           raises("UPDATE missions SET stage_changed_at = now() WHERE id = %s", (m_dana,))] == ["0A000"] * 3)
+    check("a mission never changes kind",
+          raises("UPDATE missions SET kind = 'connector' WHERE id = %s", (m_sam_p,)) == "0A000")
+    check("missions and touchpoints refuse DELETE",
+          [raises("DELETE FROM missions WHERE id = %s", (m_sam_p,)),
+           raises("DELETE FROM touchpoints WHERE id = %s", (tp,))] == ["0A000"] * 2)
     check("stage_changes refuses UPDATE",
           raises("UPDATE stage_changes SET reason = 'rewritten' WHERE mission_id = %s", (m_dana,)) == "0A000")
     check("stage_changes refuses DELETE",
@@ -193,7 +218,7 @@ def run(conn) -> tuple[int, list[str]]:
 
     # ── history view, goals ───────────────────────────────────────────────────
     check("v_stage_history shows mission and attempt changes under the person",
-          one("SELECT count(*) FROM v_stage_history WHERE lead_id = %s", (dana,)) == 4 + 2 + 1)
+          one("SELECT count(*) FROM v_stage_history WHERE lead_id = %s", (dana,)) == 7 + 2 + 1)
     cur.execute("INSERT INTO activity_goals (metric, period, target, starts_on, set_by) VALUES "
                 "('touchpoints', 'day', 5, current_date - 30, 'fixture'), "
                 "('touchpoints', 'day', 10, current_date - 1, 'fixture')")

@@ -69,6 +69,7 @@ SNAPSHOT = {
     "lead_meetings": ["lead_id"], "signals": ["subject_lead_id"],
     "assertions": ["subject_lead_id"], "targets": ["lead_id"],
     "lead_touches": ["lead_id"], "crm_leads": ["lead_id"], "crm_contacts": ["lead_id"],
+    "missions": ["lead_id"],
 }
 
 
@@ -120,6 +121,9 @@ def describe(cur, lid: str) -> str:
 def snapshot(cur, sid: str, dup: str, keeper: str) -> int:
     n = 0
     for tbl, cols in SNAPSHOT.items():
+        cur.execute("SELECT to_regclass(%s)", (tbl,))
+        if cur.fetchone()[0] is None:      # an instance not yet migrated to the schema that adds it
+            continue
         where = " OR ".join(f"t.{c} = ANY(%(ids)s::uuid[])" for c in cols)
         cur.execute(f"INSERT INTO merge_snapshot_rows (snapshot_id, tbl, row_data) "
                     f"SELECT %(sid)s, %(tbl)s, to_jsonb(t) FROM {tbl} t WHERE {where}",

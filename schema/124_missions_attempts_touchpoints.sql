@@ -23,9 +23,11 @@
 --
 -- Nothing here is deleted or rewritten. A touchpoint recorded wrongly is marked removed
 -- (removed_at, removed_by, removed_reason) and a correct one inserted. stage_changes
--- refuses UPDATE and DELETE.
+-- refuses UPDATE and DELETE; missions, attempts and touchpoints refuse DELETE.
 
 -- ── 1. definitions ───────────────────────────────────────────────────────────
+-- DECIDED BY THE OWNER 2026-12-16: the names (mission, attempt, touchpoint), the two mission
+-- kinds, and the stage lists seeded below. A later stage is a new row, never an edit of these.
 
 CREATE TABLE IF NOT EXISTS mission_stages (
     kind         text    NOT NULL,                 -- the mission kind this stage belongs to
@@ -211,31 +213,71 @@ CREATE INDEX IF NOT EXISTS idx_stage_changes_mission ON stage_changes (mission_i
 CREATE INDEX IF NOT EXISTS idx_stage_changes_attempt ON stage_changes (attempt_id, changed_at) WHERE attempt_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_stage_changes_changed_at ON stage_changes (changed_at);
 
--- BEFORE: a stage change always carries its own time, author and reason. A caller that moves
--- the stage without restating them gets now(), the connection's marketbase.actor, and no
--- reason, never the previous stage's.
+-- A stage change always carries its own time, author, reason and touchpoint, never the
+-- previous stage's. "Restated" cannot be read from the values: the same author moves two
+-- stages running, and two backdated moves can share one time. So a column-specific trigger
+-- (it fires only when its column is in the UPDATE's SET list) notes which of the four the
+-- caller wrote, for this row, and the stamp below reads and clears the note.
+CREATE OR REPLACE FUNCTION stage_mark_restated() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_said text := coalesce(current_setting('marketbase.stage_restated', true), '');
+BEGIN
+    PERFORM set_config('marketbase.stage_restated',
+                       CASE WHEN v_said LIKE NEW.id::text || ':%' THEN v_said || ',' || TG_ARGV[0]
+                            ELSE NEW.id::text || ':' || TG_ARGV[0] END, true);
+    RETURN NEW;
+END;
+$$;
+
+-- BEFORE: what the caller did not write on a stage move gets the wall-clock time, the
+-- connection's marketbase.actor, and no reason or touchpoint. The four stage fields change
+-- only with a stage move, so the row and its history cannot drift apart. A mission never
+-- changes kind.
 CREATE OR REPLACE FUNCTION stage_row_stamp() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
     v_actor text := nullif(current_setting('marketbase.actor', true), '');
+    v_said  text;
+    v_cols  text[] := '{}';
 BEGIN
     IF TG_OP = 'INSERT' THEN
         NEW.stage_changed_by := coalesce(NEW.stage_changed_by, NEW.opened_by, v_actor, 'unrecorded');
         RETURN NEW;
     END IF;
+    v_said := coalesce(current_setting('marketbase.stage_restated', true), '');
+    IF v_said <> '' THEN
+        IF v_said LIKE NEW.id::text || ':%' THEN
+            v_cols := string_to_array(split_part(v_said, ':', 2), ',');
+        END IF;
+        PERFORM set_config('marketbase.stage_restated', '', true);
+    END IF;
+    IF TG_TABLE_NAME = 'missions' THEN
+        IF NEW.kind IS DISTINCT FROM OLD.kind THEN
+            RAISE EXCEPTION 'a mission never changes kind (% to %): open a mission of the other kind', OLD.kind, NEW.kind
+                USING ERRCODE = '0A000';
+        END IF;
+    END IF;
     IF NEW.stage IS NOT DISTINCT FROM OLD.stage THEN
+        IF NEW.stage_changed_at IS DISTINCT FROM OLD.stage_changed_at
+           OR NEW.stage_changed_by IS DISTINCT FROM OLD.stage_changed_by
+           OR NEW.stage_reason IS DISTINCT FROM OLD.stage_reason
+           OR NEW.stage_touchpoint_id IS DISTINCT FROM OLD.stage_touchpoint_id THEN
+            RAISE EXCEPTION 'the time, author, reason and touchpoint of a stage change only with a stage move (% %)',
+                TG_TABLE_NAME, NEW.id USING ERRCODE = '0A000';
+        END IF;
         RETURN NEW;
     END IF;
-    IF NEW.stage_changed_at IS NOT DISTINCT FROM OLD.stage_changed_at THEN
-        NEW.stage_changed_at := now();
+    IF NOT ('at' = ANY (v_cols)) OR NEW.stage_changed_at IS NULL THEN
+        NEW.stage_changed_at := clock_timestamp();
     END IF;
-    IF NEW.stage_changed_by IS NOT DISTINCT FROM OLD.stage_changed_by THEN
+    IF NOT ('by' = ANY (v_cols)) OR NEW.stage_changed_by IS NULL THEN
         NEW.stage_changed_by := coalesce(v_actor, 'unrecorded');
     END IF;
-    IF NEW.stage_reason IS NOT DISTINCT FROM OLD.stage_reason THEN
+    IF NOT ('reason' = ANY (v_cols)) THEN
         NEW.stage_reason := NULL;
     END IF;
-    IF NEW.stage_touchpoint_id IS NOT DISTINCT FROM OLD.stage_touchpoint_id THEN
+    IF NOT ('touchpoint' = ANY (v_cols)) THEN
         NEW.stage_touchpoint_id := NULL;
     END IF;
     RETURN NEW;
@@ -249,16 +291,31 @@ BEGIN
     IF TG_OP = 'UPDATE' AND NEW.stage IS NOT DISTINCT FROM OLD.stage THEN
         RETURN NULL;
     END IF;
+    -- recorded_at is the wall clock, so several moves in one transaction keep their order.
     INSERT INTO stage_changes (mission_id, attempt_id, from_stage, to_stage,
-                               changed_at, changed_by, reason, touchpoint_id)
+                               changed_at, changed_by, reason, touchpoint_id, recorded_at)
     VALUES (CASE WHEN TG_TABLE_NAME = 'missions' THEN NEW.id END,
             CASE WHEN TG_TABLE_NAME = 'attempts' THEN NEW.id END,
             CASE WHEN TG_OP = 'UPDATE' THEN OLD.stage END,
             NEW.stage, NEW.stage_changed_at, NEW.stage_changed_by,
-            NEW.stage_reason, NEW.stage_touchpoint_id);
+            NEW.stage_reason, NEW.stage_touchpoint_id, clock_timestamp());
     RETURN NULL;
 END;
 $$;
+
+-- BEFORE row triggers fire in name order: the four "_0_" markers, then the stamp.
+DO $$
+DECLARE t text; c record;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['missions', 'attempts'] LOOP
+    FOR c IN SELECT * FROM (VALUES ('at', 'stage_changed_at'), ('by', 'stage_changed_by'),
+                                   ('reason', 'stage_reason'), ('touchpoint', 'stage_touchpoint_id')) v(tag, col) LOOP
+      EXECUTE format('DROP TRIGGER IF EXISTS trg_%s_stage_0_%s ON %I', t, c.tag, t);
+      EXECUTE format('CREATE TRIGGER trg_%s_stage_0_%s BEFORE UPDATE OF %I ON %I '
+                     'FOR EACH ROW EXECUTE FUNCTION stage_mark_restated(%L)', t, c.tag, c.col, t, c.tag);
+    END LOOP;
+  END LOOP;
+END $$;
 
 DROP TRIGGER IF EXISTS trg_missions_stage_stamp ON missions;
 CREATE TRIGGER trg_missions_stage_stamp BEFORE INSERT OR UPDATE ON missions
@@ -284,6 +341,26 @@ $$;
 DROP TRIGGER IF EXISTS trg_stage_changes_append_only ON stage_changes;
 CREATE TRIGGER trg_stage_changes_append_only BEFORE UPDATE OR DELETE ON stage_changes
     FOR EACH ROW EXECUTE FUNCTION stage_changes_append_only();
+
+-- Missions, attempts and touchpoints are never deleted: a mission or attempt ends in a
+-- closing stage, a wrong touchpoint is marked removed.
+CREATE OR REPLACE FUNCTION tracker_rows_not_deleted() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION '% rows are never deleted: move it to a closing stage, or mark a touchpoint removed.',
+        TG_TABLE_NAME USING ERRCODE = '0A000';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_missions_not_deleted ON missions;
+CREATE TRIGGER trg_missions_not_deleted BEFORE DELETE ON missions
+    FOR EACH ROW EXECUTE FUNCTION tracker_rows_not_deleted();
+DROP TRIGGER IF EXISTS trg_attempts_not_deleted ON attempts;
+CREATE TRIGGER trg_attempts_not_deleted BEFORE DELETE ON attempts
+    FOR EACH ROW EXECUTE FUNCTION tracker_rows_not_deleted();
+DROP TRIGGER IF EXISTS trg_touchpoints_not_deleted ON touchpoints;
+CREATE TRIGGER trg_touchpoints_not_deleted BEFORE DELETE ON touchpoints
+    FOR EACH ROW EXECUTE FUNCTION tracker_rows_not_deleted();
 
 -- ── 5. activity goals ────────────────────────────────────────────────────────
 -- How much activity the operator aims for. A changed goal is a new row with a later
@@ -316,7 +393,10 @@ SELECT m.id AS mission_id, m.kind, m.stage, ms.position AS stage_position, ms.is
            AND NOT EXISTS (SELECT 1 FROM touchpoints f
                             WHERE f.fulfills_id = t.id AND f.removed_at IS NULL)) AS next_due_at,
        (SELECT count(*) FROM attempts a JOIN attempt_stages s ON s.stage = a.stage
-         WHERE (a.mission_id = m.id OR a.via_mission_id = m.id) AND NOT s.is_terminal) AS open_attempts
+         WHERE (a.mission_id = m.id OR a.via_mission_id = m.id) AND NOT s.is_terminal) AS open_attempts,
+       -- set when the person's record was merged into another that already held a mission of
+       -- this kind: this mission stayed behind, and the live one is on lead_merged_into
+       l.merged_into AS lead_merged_into
   FROM missions m
   JOIN mission_stages ms ON ms.kind = m.kind AND ms.stage = m.stage
   JOIN leads l ON l.id = m.lead_id;
