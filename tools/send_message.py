@@ -13,7 +13,8 @@ Sending is authorized outreach (NOT scraping) — the only sanctioned use of
 Unipile per the workspace rules. Always invoked behind a human-approved draft.
 
 Usage:
-  set -a; source ~/.env.Acme; set +a
+  # UNIPILE_* must be in the environment: run under `infisical run` with the client's
+  # Infisical project. Secrets are never kept in or sourced from an env file.
 
   # Reply in the existing thread (operator auto-resolved if the lead has exactly
   # one linkedin conversation; otherwise pass --operator):
@@ -50,7 +51,7 @@ def unipile_base_and_token() -> tuple[str, str]:
     base = os.environ.get("UNIPILE_BASE_URL")
     if not token or not base:
         sys.exit("UNIPILE_ACCESS_TOKEN + UNIPILE_BASE_SERVER missing from env. "
-                 "Did you `set -a; source ~/.env.<Client>; set +a`?")
+                 "Run under `infisical run` with the client's Infisical project.")
     return base, token
 
 

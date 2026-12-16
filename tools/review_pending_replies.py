@@ -54,7 +54,7 @@ Priority ordering (within a bucket):
   (then by hours_since_last_inbound DESC — older first within tier)
 
 Usage:
-    set -a; source ~/.env.Acme; set +a
+    # secrets: --client resolves them from Infisical (lib.load_client_env); no env file
     python3 review_pending_replies.py --client Acme \\
         [--bucket A,B,C,D]           # default: all that need action
         [--no-sync]                  # skip the upfront sync (faster, stale)
