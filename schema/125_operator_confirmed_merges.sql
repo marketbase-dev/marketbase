@@ -24,6 +24,10 @@
 --
 -- The merge_lead() body below is 124's with exactly these changes: two c_special entries,
 -- the confirmation fallback in the refusal, and the proof recorded on lead_merges.
+--
+-- Rollback: a new migration with THIS body minus the confirmation fallback (proof stays
+-- 'linkedin_urn'). Never restore 124's body verbatim: its FK registry lacks the two
+-- lead_merge_confirmations columns, so every merge would refuse while the table exists.
 
 CREATE TABLE IF NOT EXISTS lead_merge_confirmations (
     id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
