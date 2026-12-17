@@ -48,7 +48,7 @@ FLUSH_EVERY = 50
 def _env(name: str) -> str:
     v = os.environ.get(name)
     if not v:
-        sys.exit(f"missing env var: {name} (load ~/.env.<Client> first)")
+        sys.exit(f"missing env var: {name} (not in the client's Infisical project or the org scopes)")
     return v
 
 
@@ -231,7 +231,7 @@ def import_for_operator(client: str, op: dict, base: str, key: str,
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--client", required=True,
-                    help="Client name; loads ~/.env.<Client>.")
+                    help="Client name; its secrets resolve from Infisical via load_client_env().")
     ap.add_argument("--operator-name",
                     help="Limit to one operator (matches display_name substring).")
     ap.add_argument("--from-cache", action="store_true",

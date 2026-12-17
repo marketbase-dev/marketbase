@@ -133,7 +133,7 @@ def fetch_alex_events(start_utc: datetime, end_utc: datetime) -> list[CalEvent]:
     token = os.environ.get("UNIPILE_ACCESS_TOKEN")
     if not base or not token:
         sys.exit("UNIPILE_BASE_SERVER + UNIPILE_ACCESS_TOKEN must be in env. "
-                 "Did you `set -a; source ~/.env.<Client>; set +a`?")
+                 "Run under `infisical run` with the client's Infisical project.")
 
     cal = urllib.parse.quote(OPERATOR_CALENDAR_ID, safe="")
     url = (
@@ -321,9 +321,9 @@ def score_slot(slot_jrm: datetime, slot_prospect: datetime,
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--client", required=True,
-                    help="Client name (used to source UNIPILE_* env via ~/.env.<Client>). "
-                         "If you've already sourced the env, --client is still required "
-                         "for skill discoverability but the env is what's actually used.")
+                    help="Client name. UNIPILE_* come from the environment: run under "
+                         "`infisical run` with the client's Infisical project. --client is "
+                         "still required for skill discoverability.")
     ap.add_argument("--prospect-tz", required=True,
                     help="Prospect's IANA timezone, e.g. America/New_York, Asia/Jakarta.")
     ap.add_argument("--prospect-country",

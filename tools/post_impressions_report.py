@@ -22,9 +22,9 @@ This is the legitimate owner-analytics path, NOT scraping: we read the
 account's own analytics through its own connected Unipile session.
 
 Prereqs:
-  • ~/.env.<Client> with GTM_DB_CONNSTRING (the client's Neon DB).
-  • ~/.env with RAPIDAPI_KEY (Saleleads), UNIPILE_BASE_URL,
-    UNIPILE_API_KEY.
+  • MARKETBASE_DB_CONNSTRING in the client's own Infisical project (the client's Neon DB).
+  • RAPIDAPI_KEY (Saleleads), UNIPILE_BASE_URL and UNIPILE_API_KEY in the client's
+    project or the org scopes; load_client_env() resolves them. No env file.
   • The target person's OWN LinkedIn connected to Unipile (else no impressions).
 
 Usage:
@@ -190,7 +190,7 @@ def run(client: str, profile: str, limit: int, unipile_account_id: str | None,
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--client", required=True, help="Client whose MarketBase to write to (matches ~/.env.<Client>)")
+    ap.add_argument("--client", required=True, help="Client whose MarketBase to write to (its Infisical scope name)")
     ap.add_argument("--profile", required=True, help="LinkedIn /in/<slug> URL or bare vanity slug")
     ap.add_argument("--limit", type=int, default=20, help="How many latest posts to pull (default 20)")
     ap.add_argument("--unipile-account-id", default=None,

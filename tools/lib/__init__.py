@@ -5,8 +5,9 @@ The convention:
   - The Postgres connection string lives in that instance's own Infisical
     project (see ../../infisical_credentials.json), falling back to
     ~/.env.<ClientName> for instances not yet migrated off env files.
-  - All marketbase skills accept --client <ClientName> and read the corresponding
-    env file via load_client_env().
+  - All marketbase skills accept --client <ClientName> and resolve its secrets
+    via load_client_env(). Keep every secret in Infisical; the env-file read is
+    a legacy fallback and no new key goes into an env file.
 """
 from __future__ import annotations
 
@@ -378,8 +379,8 @@ def database_url(client: str) -> str:
     if url:
         return url
     sys.exit(
-        f"No {DB_KEY} for {client!r} in its own Infisical project or "
-        f"~/.env.{client}, so {client!r} is not a MarketBase instance.\n"
+        f"No {DB_KEY} for {client!r} in its own Infisical project, "
+        f"so {client!r} is not a MarketBase instance.\n"
         f"  If it should be, run marketbase-init-client.\n"
         f"(Only {DB_KEY} is accepted, and only from this client's own scope — "
         f"the old fallbacks resolved to a live gtmdb or to another instance's "
