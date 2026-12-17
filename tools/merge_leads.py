@@ -6,6 +6,14 @@ The queue is lead_merge_queue: pairs the identity system already says are one
 human (one lead owns a linkedin_urn identity, the other holds an open conflict
 on it). A name or a vanity URL is never enough; merge_lead() refuses those.
 
+CONFIRMED PAIRS (schema/125). A pair with no shared URN merges only on an
+operator's word: --confirm DUP:KEEPER --by WHO --reason WHY writes one row to
+lead_merge_confirmations and commits nothing else. merge_lead() then accepts that
+exact pair, in that direction, once, and records proof = operator_confirmed on
+lead_merges. The dry run and --execute steps are unchanged: name the pair with
+--pair. --auto never merges on a confirmation. Never write a URN onto a lead to
+force a merge; the confirmation is the honest record.
+
 DEFAULT IS A DRY RUN. The whole plan runs in one transaction that is rolled
 back: every merge_lead() call, its moves, what stays on the dup, which keeper
 columns get filled. It prints a plan digest. Nothing is written.
@@ -39,6 +47,7 @@ Usage:
   python3 merge_leads.py --client X --pair DUP:KEEPER ...    # dry run, chosen pairs
   python3 merge_leads.py --client X --with-migration         # before 080 is applied: plan, all rolled back
   python3 merge_leads.py --client X [--pair ...] --execute --plan <digest> --by <who approved>
+  python3 merge_leads.py --client X --confirm DUP:KEEPER --by <who> --reason <why>   # then dry run --pair
 """
 from __future__ import annotations
 
@@ -70,6 +79,7 @@ SNAPSHOT = {
     "assertions": ["subject_lead_id"], "targets": ["lead_id"],
     "lead_touches": ["lead_id"], "crm_leads": ["lead_id"], "crm_contacts": ["lead_id"],
     "missions": ["lead_id"],
+    "lead_merge_confirmations": ["dup_id", "keeper_id"],
 }
 
 
@@ -141,7 +151,8 @@ def plan(cur, pairs) -> tuple[list[dict], list[tuple[str, str, str]]]:
             cur.execute("SELECT merge_lead(%s, %s, 'merge_leads plan')", (dup, keeper))
             m = cur.fetchone()[0]
             m = m if isinstance(m, dict) else json.loads(m)
-            out.append({"dup": dup, "keeper": keeper, "moved": m["moved"], "stayed": m["stayed"],
+            out.append({"dup": dup, "keeper": keeper, "proof": m.get("proof"),
+                        "moved": m["moved"], "stayed": m["stayed"],
                         "filled": m["filled"], "cleared": m["cleared"],
                         "replaced": m.get("replaced", {}),
                         "retired": len(m.get("retired", []))})
@@ -161,6 +172,7 @@ def show(cur, results, failed, why) -> None:
     for r in results:
         print(f"\n  dup    {describe(cur, r['dup'])}")
         print(f"  keeper {describe(cur, r['keeper'])}   ({why.get((r['dup'], r['keeper']), '')})")
+        print(f"    proof:  {r.get('proof') or '?'}")
         print(f"    moves:  {', '.join(f'{k} {v}' for k, v in r['moved'].items()) or 'none'}")
         stayed = {k: len(v) for k, v in r["stayed"].items()}
         print(f"    stays on the dup: {', '.join(f'{k} {v}' for k, v in stayed.items()) or 'nothing'}")
@@ -239,6 +251,10 @@ def merge_one(conn, cur, dup: str, keeper: str, by: str) -> tuple[str, str]:
         cur.execute("SELECT merge_lead(%s, %s, %s)", (dup, keeper, by))
         m = cur.fetchone()[0]
         m = m if isinstance(m, dict) else json.loads(m)
+        if m.get("proof", "linkedin_urn") != "linkedin_urn":
+            conn.rollback()
+            return "refused", (f"proof would be {m.get('proof')}: --auto merges only on a shared URN; "
+                               "merge a confirmed pair with --pair and --execute")
         # merge_lead() reports the URL it REPLACED (the keeper's old URN-form one), so read the
         # keeper's URL as it now stands, inside this transaction, and compare that.
         new_url = None
@@ -289,6 +305,31 @@ def auto(client: str, attempts: int = 5) -> dict:
     return dict(tally)
 
 
+def confirm(args) -> int:
+    """Write one lead_merge_confirmations row for DUP:KEEPER. Merges nothing."""
+    if not (args.by or "").strip() or not (args.reason or "").strip():
+        sys.exit("--confirm needs --by <who confirmed> and --reason <why they are one person>")
+    dup, _, keeper = args.confirm.partition(":")
+    conn = lib.connect(args.client)
+    cur = conn.cursor()
+    cur.execute("SELECT id::text, merged_into::text FROM leads WHERE id::text = ANY(%s)", ([dup, keeper],))
+    rows = dict(cur.fetchall())
+    if dup == keeper or set(rows) != {dup, keeper}:
+        conn.rollback()
+        sys.exit(f"--confirm needs two different existing leads, got {args.confirm}")
+    if any(rows.values()):
+        conn.rollback()
+        sys.exit(f"already merged: {rows}")
+    cur.execute("INSERT INTO lead_merge_confirmations (dup_id, keeper_id, confirmed_by, reason) "
+                "VALUES (%s, %s, %s, %s) RETURNING id::text", (dup, keeper, args.by.strip(), args.reason.strip()))
+    cid = cur.fetchone()[0]
+    print(f"  dup    {describe(cur, dup)}\n  keeper {describe(cur, keeper)}")
+    conn.commit()
+    print(f"CONFIRMED {dup} -> {keeper} (lead_merge_confirmations {cid}, by {args.by.strip()}).\n"
+          f"Next: dry run with --pair {dup}:{keeper}, then --execute --plan <digest> --by <who approved>.")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Merge duplicate leads with merge_lead(); deletes nothing.")
     ap.add_argument("--client")
@@ -309,7 +350,16 @@ def main() -> int:
                     help="for merges made before 086: clear the merged dups' emails (keeper takes it or "
                          "files it as an identity). Dry run unless --execute --expect N")
     ap.add_argument("--expect", type=int, help="with --retire-flags / --clear-emails --execute: the approved count")
+    ap.add_argument("--confirm", metavar="DUP:KEEPER",
+                    help="record an operator's confirmation that DUP and KEEPER are one person "
+                         "(needs --by and --reason); merges nothing")
+    ap.add_argument("--reason", help="with --confirm: why the two rows are one person")
     args = ap.parse_args()
+    if args.confirm:
+        if not args.client or args.all or args.auto or args.pair or args.execute or args.retire_flags \
+                or args.clear_emails or args.with_migration:
+            sys.exit("--confirm takes only --client, --by and --reason")
+        return confirm(args)
     if args.auto:
         if args.pair or args.execute or args.retire_flags or args.clear_emails or args.with_migration:
             sys.exit("--auto merges the whole queue on its own; it takes only --client or --all")

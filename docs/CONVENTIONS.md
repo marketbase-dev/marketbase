@@ -133,8 +133,14 @@ rejected) for a person to decide; they never reach the queue.
 the canonical row first and, on a collision, file the claim (`duplicate pairs queued for merge_leads.py` counts
 them). `merge_leads.py --auto [--client X | --all]` merges the whole queue with no digest, keeper = the lead with
 the most relationship history, then the oldest; it HOLDS a pair that would replace the keeper's URN-form URL
-with a vanity handle that disagrees with the keeper's `public_id`. To merge a pair the queue does not hold, file
-the URN on the other lead with `lead_identity_claim()` on evidence you can name; never edit `merged_into`.
+with a vanity handle that disagrees with the keeper's `public_id`. Never edit `merged_into`.
+
+**On an operator's word (125).** A pair with no shared URN (both rows name the same profile but the URN was never
+fetched) merges only when a person confirms it: `merge_leads.py --client X --confirm DUP:KEEPER --by WHO --reason
+WHY` writes one `lead_merge_confirmations` row; the usual dry run with `--pair DUP:KEEPER` and `--execute --plan`
+then merge it. `merge_lead()` accepts an unused confirmation for exactly that pair and direction, once, and
+records `lead_merges.proof = 'operator_confirmed'` with the confirmation's id. `--auto` never merges on one, and
+importers never write one. Do not write a URN onto a lead to force a merge: the confirmation is the honest record.
 
 **Reversible, but no undo command exists yet.** Nothing is deleted: the dup keeps its row with `merged_into` set,
 moved rows carry `merged_from_*`, and every merge writes the touched rows to `merge_snapshot_rows` (named in

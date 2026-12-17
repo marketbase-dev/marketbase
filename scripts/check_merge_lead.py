@@ -14,7 +14,9 @@ What it proves:
     identities as non-primary, clears the dup's identity columns, fills the
     keeper's NULLs without overwriting, resolves the conflict, records lead_merges,
     and changes no table's row count;
-  * after it, an insert or update aimed at the merged lead is refused.
+  * after it, an insert or update aimed at the merged lead is refused;
+  * an operator confirmation (125) merges exactly its pair, in its direction, once,
+    needs a name and a reason, and the proof is recorded on lead_merges.
 
 Usage:
   python3 scripts/check_merge_lead.py                 # MARKETBASE_URL (CI)
@@ -53,7 +55,8 @@ MOVES = [
 ]
 SPECIAL = {("lead_identities", "lead_id"), ("lead_identity_conflicts", "lead_id"),
            ("lead_identity_conflicts", "owner_lead_id"), ("lead_merges", "dup_id"),
-           ("lead_merges", "keeper_id"), ("leads", "merged_into")}
+           ("lead_merges", "keeper_id"), ("leads", "merged_into"),
+           ("lead_merge_confirmations", "dup_id"), ("lead_merge_confirmations", "keeper_id")}
 
 
 def _connect(args):
@@ -381,6 +384,36 @@ def run(conn) -> tuple[int, list[str]]:
           one("SELECT name FROM leads WHERE id=%s", (nameless,)) == "Merge Fixture merge-fixture-named")
     check("a keeper's own name is never overwritten",
           one("SELECT name FROM leads WHERE id=%s", (keeper,)) == "Merge Fixture merge-fixture-keeper")
+
+    # ── operator-confirmed merges (125) ───────────────────────────────────────
+    check("a URN merge records proof linkedin_urn and no confirmation",
+          m.get("proof") == "linkedin_urn" and m.get("confirmation_id") is None, m.get("proof"))
+    c_keeper = lead("merge-fixture-conf-keeper")
+    c_dup = lead("merge-fixture-conf-dup")
+    confirm = ("INSERT INTO lead_merge_confirmations (dup_id, keeper_id, confirmed_by, reason) "
+               "VALUES (%s, %s, %s, %s) RETURNING id")
+    check("a pair with no URN and no confirmation is refused",
+          raises("SELECT merge_lead(%s, %s, 'fixture')", (c_dup, c_keeper)) == BAD_ARG)
+    check("a confirmation without a reason is refused",
+          raises(confirm, (c_dup, c_keeper, "fixture", "  ")) == REFUSED)
+    check("a confirmation without a name is refused",
+          raises(confirm, (c_dup, c_keeper, "", "same profile")) == REFUSED)
+    conf_id = one(confirm, (c_dup, c_keeper, "fixture", "both rows name the same LinkedIn profile"))
+    check("a second open confirmation for the same pair is refused",
+          raises(confirm, (c_dup, c_keeper, "fixture", "again")) == "23505")
+    check("a confirmation does not merge the pair the other way round",
+          raises("SELECT merge_lead(%s, %s, 'fixture')", (c_keeper, c_dup)) == BAD_ARG)
+    cur.execute("SELECT merge_lead(%s, %s, 'check_merge_lead')", (c_dup, c_keeper))
+    mc = cur.fetchone()[0]
+    mc = mc if isinstance(mc, dict) else json.loads(mc)
+    check("the confirmed pair merges, recording operator_confirmed and the confirmation",
+          mc.get("proof") == "operator_confirmed" and mc.get("confirmation_id") == str(conf_id)
+          and one("SELECT merged_into FROM leads WHERE id=%s", (c_dup,)) == c_keeper, mc.get("proof"))
+    check("the merge uses the confirmation up",
+          str(one("SELECT used_by_merge FROM lead_merge_confirmations WHERE id=%s", (conf_id,))) == mc["id"])
+    c_other = lead("merge-fixture-conf-other")
+    check("a confirmation for one pair does not merge another pair onto the same keeper",
+          raises("SELECT merge_lead(%s, %s, 'fixture')", (c_other, c_keeper)) == BAD_ARG)
 
     conn.rollback()
     return total, fails
