@@ -18,6 +18,10 @@ spec = importlib.util.spec_from_file_location(
     "migration_guard", Path(__file__).resolve().parent / "lib" / "migration_guard.py")
 mg = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mg)
+_lspec = importlib.util.spec_from_file_location(
+    "migration_guard_local", Path(__file__).resolve().parent / "lib" / "migration_guard_local.py")
+ml = importlib.util.module_from_spec(_lspec)
+_lspec.loader.exec_module(ml)
 
 FAILS = []
 
@@ -142,6 +146,66 @@ def main() -> int:
         except mg.UnreviewedMigration:
             check("unreachable origin fails closed", True)
 
+    mg.ORIGIN_PATTERN = re.compile(r".*origin\.git$")
+    # --- git environment hardening (each check fails if its guard is removed)
+    env = mg._clean_env()
+    check("env: no GIT_SSH variable survives", "GIT_SSH" not in env)
+    check("env: ssh command is forced, not inherited",
+          env["GIT_SSH_COMMAND"].startswith("ssh ") and "BatchMode=yes" in env["GIT_SSH_COMMAND"])
+    check("env: replace objects are off", env["GIT_NO_REPLACE_OBJECTS"] == "1")
+    os.environ["GIT_SSH_COMMAND"] = "/tmp/evil"; os.environ["GIT_SSH"] = "/tmp/evil"
+    try:
+        e2 = mg._clean_env()
+        check("env: an inherited GIT_SSH_COMMAND and GIT_SSH are replaced or dropped",
+              "evil" not in e2["GIT_SSH_COMMAND"] and "GIT_SSH" not in e2)
+    finally:
+        os.environ.pop("GIT_SSH_COMMAND"); os.environ.pop("GIT_SSH")
+
+    with tempfile.TemporaryDirectory() as t:
+        work = make_world(Path(t))
+        schema = work / "schema"
+        # replace objects: a local `git replace` swapping the reviewed blob for a draft must not pass
+        draft = "SELECT 2; DROP TABLE IF EXISTS draft_marker;\n"
+        blob_old = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD:schema/002_b.sql"],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+        blob_new = subprocess.run(["git", "-C", str(work), "hash-object", "-w", "--stdin"], input=draft,
+                                  capture_output=True, text=True, check=True).stdout.strip()
+        git(work, "replace", blob_old, blob_new)
+        (schema / "002_b.sql").write_text(draft)
+        rev = mg.reviewed_fingerprints(schema)
+        check("a local git replace cannot make a draft look reviewed",
+              refused(mg.read_files([schema / "002_b.sql"]), rev))
+        git(work, "replace", "-d", blob_old)
+        (schema / "002_b.sql").write_text("SELECT 2;\n")
+
+        # a forged local origin/main (carrying a draft) is overwritten by the fetch
+        (schema / "009_forged.sql").write_text("SELECT 9;\n")
+        git(work, "add", "-A"); git(work, "commit", "-m", "forged")
+        head = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        git(work, "update-ref", "refs/remotes/origin/main", head)
+        check("without the fetch the forged ref WOULD pass (so the check below proves the fetch runs)",
+              "009_forged.sql" in mg.reviewed_fingerprints(schema, fetch=False))
+        rev = mg.reviewed_fingerprints(schema)
+        check("a forged origin/main is replaced by the fetch (draft still refused)",
+              "009_forged.sql" not in rev and refused(mg.read_files([schema / "009_forged.sql"]), rev))
+        # an edited copy of a file that IS on main
+        (schema / "001_a.sql").write_text("SELECT 1; -- edited\n")
+        bad = mg.unreviewed(mg.read_files([schema / "001_a.sql"]), mg.reviewed_fingerprints(schema))
+        check("an edited copy of a file on main is refused as 'differs'", bad and "differs" in bad[0][1])
+        # the house policy: a folder outside a tracked checkout is refused even with a matching checksums list
+        loose = Path(t) / "loose"
+        loose.mkdir()
+        (loose / "001_a.sql").write_text("SELECT 1;\n")
+        (loose / mg.CHECKSUMS_NAME).write_text(mg.render_checksums(mg.current_checksums(loose)))
+        try:
+            mg.reviewed_fingerprints(loose, allow_checksums=False)
+            check("allow_checksums=False refuses a folder that is not a tracked checkout", False)
+        except mg.UnreviewedMigration:
+            check("allow_checksums=False refuses a folder that is not a tracked checkout", True)
+        check("allow_checksums=True still accepts it (installed plugin copies)",
+              mg.reviewed_fingerprints(loose) == mg.current_checksums(loose))
+
     # installed copy: no git, shipped checksums.txt
     with tempfile.TemporaryDirectory() as t:
         sd = Path(t) / "schema"
@@ -187,11 +251,11 @@ def main() -> int:
         def __init__(self, **kw):
             self.info = Info(**kw)
 
-    check("loopback address is local", mg.connection_is_local(Conn(host="localhost", hostaddr="127.0.0.1")))
-    check("IPv6 loopback is local", mg.connection_is_local(Conn(host="localhost", hostaddr="::1")))
-    check("a Unix socket is local", mg.connection_is_local(Conn(host="/var/run/postgresql")))
-    check("a remote address is not local", not mg.connection_is_local(Conn(host="localhost", hostaddr="203.0.113.5")))
-    check("an unknown address is not local", not mg.connection_is_local(Conn(host="db.example.com", hostaddr="")))
+    check("loopback address is local", ml.connection_is_local(Conn(host="localhost", hostaddr="127.0.0.1")))
+    check("IPv6 loopback is local", ml.connection_is_local(Conn(host="localhost", hostaddr="::1")))
+    check("a Unix socket is local", ml.connection_is_local(Conn(host="/var/run/postgresql")))
+    check("a remote address is not local", not ml.connection_is_local(Conn(host="localhost", hostaddr="203.0.113.5")))
+    check("an unknown address is not local", not ml.connection_is_local(Conn(host="db.example.com", hostaddr="")))
 
     # ledger report
     rev = {"001_a.sql": "aa", "002_b.sql": "bb"}

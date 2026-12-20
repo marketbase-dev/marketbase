@@ -18,7 +18,6 @@ database. Fails closed: if the reviewed list cannot be read, nothing is applied.
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import os
 import re
 import subprocess
@@ -36,11 +35,6 @@ class UnreviewedMigration(RuntimeError):
     """A migration file is not the file reviewed and merged."""
 
 
-def default_schema_dir() -> Path:
-    """The repository's schema/ folder, found from this file (tools/lib/ -> repo root)."""
-    return Path(__file__).resolve().parents[2] / "schema"
-
-
 def fingerprint(data: bytes | str) -> str:
     """sha256 hex of a migration's text, with CRLF read as LF (a checkout setting must not matter)."""
     if isinstance(data, str):
@@ -56,19 +50,22 @@ def read_files(files: list[Path]) -> dict[str, bytes]:
 # --- git side -------------------------------------------------------------------------------
 
 def _clean_env() -> dict[str, str]:
-    """Environment for git with nothing that can redefine what origin/main is: no GIT_CONFIG_*,
-    GIT_DIR, GIT_OBJECT_DIRECTORY and the rest, and no global or system config (insteadOf maps)."""
-    keep = {"GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS"}
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in keep}
+    """Environment for git with nothing that can redefine what origin/main is: every GIT_* variable
+    dropped (GIT_CONFIG_*, GIT_DIR, GIT_OBJECT_DIRECTORY, GIT_SSH and the rest), no global or system
+    config (insteadOf maps), replace objects off, and the ssh command forced. GIT_SSH_COMMAND outranks
+    a repository's core.sshCommand, so neither can point the fetch at another server."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_CONFIG_SYSTEM"] = os.devnull
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=30"
     env["GIT_TERMINAL_PROMPT"] = "0"
     return env
 
 
 def _git(repo: Path, *args: str, text: bool = False) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=text,
-                          timeout=120, env=_clean_env())
+    return subprocess.run(["git", "--no-replace-objects", "-C", str(repo), *args],
+                          capture_output=True, text=text, timeout=120, env=_clean_env())
 
 
 def checkout_root(schema_dir: Path) -> Path | None:
@@ -152,12 +149,21 @@ def _shipped_fingerprints(schema_dir: Path) -> dict[str, str]:
     return fps
 
 
-def reviewed_fingerprints(schema_dir: Path, *, fetch: bool = True) -> dict[str, str]:
-    """{file name: fingerprint} of the reviewed migration files. Raises if it cannot be read."""
+def reviewed_fingerprints(schema_dir: Path, *, fetch: bool = True,
+                          allow_checksums: bool = True) -> dict[str, str]:
+    """{file name: fingerprint} of the reviewed migration files. Raises if it cannot be read.
+
+    allow_checksums=False (the house runner) refuses any folder that is not tracked in a checkout of
+    the expected repository: a checksums list beside the files proves only that the folder matches
+    itself."""
     schema_dir = Path(schema_dir)
     root = checkout_root(schema_dir)
     if root is not None:
         return _checkout_fingerprints(root, schema_dir, fetch)
+    if not allow_checksums:
+        raise UnreviewedMigration(
+            f"{schema_dir} is not tracked in a git checkout of the MarketBase repository. This runner "
+            f"applies only from such a checkout, verified against a fresh fetch of {REMOTE}/{BRANCH}. Refusing.")
     return _shipped_fingerprints(schema_dir)
 
 
@@ -181,31 +187,6 @@ def require_reviewed(contents: dict[str, bytes], reviewed: dict[str, str]) -> No
             f"{lines}\n"
             f"Open a pull request, get it reviewed and merged, then run again from a checkout "
             f"that has {REMOTE}/{BRANCH}'s file (or an updated plugin copy).")
-
-
-# --- the one exemption: a database on this very machine -------------------------------------
-
-def connection_is_local(conn) -> bool:
-    """True only when the LIVE connection is a Unix socket or reached a loopback address. Decided
-    from what libpq actually connected to, never from the URL text (?host=, ?hostaddr= and
-    PGHOSTADDR all redirect it)."""
-    info = conn.info
-    if (getattr(info, "host", "") or "").startswith("/"):
-        return True
-    try:
-        return ipaddress.ip_address(getattr(info, "hostaddr", "") or "").is_loopback
-    except ValueError:
-        return False
-
-
-def database_has_identity(cur) -> bool:
-    """A MarketBase instance stamps itself in db_identity; such a database never takes the exemption
-    (a local tunnel to a client database looks like loopback)."""
-    cur.execute("SELECT to_regclass('db_identity') IS NOT NULL")
-    if not cur.fetchone()[0]:
-        return False
-    cur.execute("SELECT count(*) FROM db_identity")
-    return cur.fetchone()[0] > 0
 
 
 # --- ledger helpers (cursor-level, no connection management) --------------------------------

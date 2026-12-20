@@ -460,7 +460,8 @@ def ledger_report(client: str) -> dict:
     not yet applied) and `unreviewed_pending` ([(name, reason)] the tool would refuse).
     Raises UnreviewedMigration when the reviewed list cannot be read."""
     from . import migration_guard as mg
-    schema_dir = mg.default_schema_dir()
+    from . import migration_guard_local as ml
+    schema_dir = ml.default_schema_dir()
     reviewed = mg.reviewed_fingerprints(schema_dir)
     files = sorted(schema_dir.glob("*.sql"))
     with connect(client) as conn:
@@ -655,6 +656,7 @@ def apply_schema(client: str, *, backfill_existing: bool = True) -> dict[str, li
     fingerprint. The bytes that were checked are the bytes that run.
     """
     from . import migration_guard as mg
+    from . import migration_guard_local as ml
     with connect(client) as conn:
         with conn.cursor() as cur:
             cur.execute(_TRACKING_TABLE_SQL)
@@ -682,7 +684,7 @@ def apply_schema(client: str, *, backfill_existing: bool = True) -> dict[str, li
         pending = [f for f in MIGRATIONS if f.name not in already]
         contents = mg.read_files(pending)          # read once: check and run the same bytes
         if contents:
-            mg.require_reviewed(contents, mg.reviewed_fingerprints(mg.default_schema_dir()))
+            mg.require_reviewed(contents, mg.reviewed_fingerprints(ml.default_schema_dir()))
         applied, skipped = [], []
         for sql_file in MIGRATIONS:
             if sql_file.name in already:

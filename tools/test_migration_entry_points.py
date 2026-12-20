@@ -21,6 +21,7 @@ sys.path.insert(0, str(HERE))
 import test_migration_guard as tg  # noqa: E402  (git world helpers)
 import lib  # noqa: E402
 from lib import migration_guard as mg  # noqa: E402
+from lib import migration_guard_local as ml  # noqa: E402
 
 FAILS = []
 
@@ -120,7 +121,7 @@ def main() -> int:
         schema = work / "schema"
         (schema / "003_draft.sql").write_text("CREATE TABLE draft_only (id int);\n")   # on disk, not on main
         DRAFT = "draft_only"
-        mg.default_schema_dir = lambda: schema      # the guard's own path, for lib.* and the tool
+        ml.default_schema_dir = lambda: schema      # the guard's own path, for lib.* and the tool
 
         # ---- lib.apply_schema: raises before any migration statement
         lib.MIGRATIONS = sorted(schema.glob("*.sql"))
@@ -150,6 +151,7 @@ def main() -> int:
         # ---- tools/apply_schema.py
         ap = load_apply_schema()
         ap.SCHEMA_DIR = schema
+        ap._load_local = lambda: ml
         ap._load_guard = lambda: mg      # share the guard module whose origin pattern the test set
 
         def go(url, db, argv=(), env=None):

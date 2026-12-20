@@ -30,13 +30,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 SCHEMA_DIR = Path(__file__).resolve().parent.parent / "schema"
 
 
-def _load_guard():
+def _load(name: str):
     import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "migration_guard", Path(__file__).resolve().parent / "lib" / "migration_guard.py")
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent / "lib" / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def _load_guard():
+    return _load("migration_guard")
+
+
+def _load_local():
+    return _load("migration_guard_local")
 
 
 def _connect(url: str):
@@ -82,13 +89,13 @@ def main() -> int:
     cur.execute("SELECT filename FROM schema_migrations")
     done = {r[0] for r in cur.fetchall()}
 
-    mg = _load_guard()
+    mg, ml = _load_guard(), _load_local()
     pending = [f for f in files if f.name not in done]
     contents = mg.read_files(pending)       # read once: the bytes checked are the bytes run
     refusal = None
     if contents:
         # The exemption is decided from the LIVE connection, never from the URL text.
-        if mg.connection_is_local(conn) and not mg.database_has_identity(cur):
+        if ml.connection_is_local(conn) and not ml.database_has_identity(cur):
             pass
         else:
             try:
