@@ -74,8 +74,9 @@ def refused(contents, reviewed):
 
 
 class FakeCur:
-    def __init__(self, has_col, rows, stamp=False):
+    def __init__(self, has_col, rows, stamp=False, has_data=False):
         self.has_col, self.rows, self.last, self.inserted, self.stamp = has_col, rows, "", [], stamp
+        self.has_data = has_data
 
     def execute(self, sql, params=None):
         self.last = sql
@@ -83,6 +84,8 @@ class FakeCur:
             self.inserted.append((sql, params))
 
     def fetchone(self):
+        if "nspname !~" in self.last:
+            return (self.has_data,)
         if "pg_catalog.pg_class" in self.last:
             return (self.stamp,)
         return (1,) if self.has_col and "pg_attribute" in self.last else None
@@ -120,6 +123,13 @@ def main() -> int:
             check(f"main's list {label}: refused", False)
         except mg.UnreviewedMigration:
             check(f"main's list {label}: refused", True)
+
+    serve(main_list(main_files) + main_list({"001_a.sql": "SELECT 1; -- other\n"}))
+    try:
+        mg.reviewed_fingerprints()
+        check("a list naming the same file twice is refused", False)
+    except mg.UnreviewedMigration:
+        check("a list naming the same file twice is refused", True)
 
     serve(main_list(main_files) + "not a checksum line\n")
     try:
@@ -224,6 +234,36 @@ def main() -> int:
     check("a stamped database is recognised", ml.database_has_identity_table(c) is True
           and "pg_catalog.pg_class" in c.last and "to_regclass" not in c.last)
     check("an unstamped database is recognised", ml.database_has_identity_table(FakeCur(False, [])) is False)
+
+    # the exemption needs an EMPTY database: any relation outside the system schemas, except the
+    # public ledger the tool creates itself, makes it non-throwaway (third review, fix 2)
+    c = FakeCur(False, [], has_data=True)
+    check("a database holding data is not empty", ml.database_is_empty(c) is False)
+    q = c.last
+    check("the emptiness test reads pg_catalog for tables, views, sequences in every user schema",
+          "pg_catalog.pg_class" in q and "'S'" in q and "'r'" in q and "'v'" in q
+          and "information_schema" in q and "to_regclass" not in q)
+    check("the emptiness test ignores only public.schema_migrations",
+          "n.nspname = 'public' AND c.relname = 'schema_migrations'" in q)
+    check("an empty database is empty", ml.database_is_empty(FakeCur(False, [])) is True)
+
+    # scripts/schema_checksums.py --check: CI's guarantee that main's list equals main's files
+    tool = HERE.parent / "scripts" / "schema_checksums.py"
+    with tempfile.TemporaryDirectory() as t:
+        sd = Path(t)
+        (sd / "001_a.sql").write_text("SELECT 1;\n")
+        (sd / "002_b.sql").write_text("SELECT 2;\n")
+
+        def chk():
+            return subprocess.run([sys.executable, str(tool), "--check", "--dir", str(sd)],
+                                  capture_output=True, text=True).returncode
+        check("schema_checksums --check fails when the list is missing", chk() == 1)
+        (sd / mg.CHECKSUMS_NAME).write_text(main_list({"001_a.sql": "SELECT 1;\n"}))
+        check("schema_checksums --check fails when a file is not listed", chk() == 1)
+        (sd / mg.CHECKSUMS_NAME).write_text(main_list({"001_a.sql": "SELECT 1;\n", "002_b.sql": "SELECT 22;\n"}))
+        check("schema_checksums --check fails when a listed fingerprint is wrong", chk() == 1)
+        (sd / mg.CHECKSUMS_NAME).write_text(main_list({"001_a.sql": "SELECT 1;\n", "002_b.sql": "SELECT 2;\n"}))
+        check("schema_checksums --check passes when the list equals the files", chk() == 0)
 
     # the exemption's connection test
     class Info:

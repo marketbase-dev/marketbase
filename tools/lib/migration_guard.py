@@ -10,10 +10,23 @@ before its review had merged):
      fingerprint differs from the reviewed file.
 
 "Main" is read from ONE fixed place: schema/checksums.txt on the main branch of the public
-repository, over verified HTTPS, ignoring proxy settings. CI keeps that list equal to main's
-files. Nothing local can redefine it: not a git config, ssh setting, replace ref, remote, a
-checksums list beside the files, nor a checkout's state. If it cannot be read, nothing is applied
-(offline machines cannot apply; they can still run reports that do not need it).
+repository, over HTTPS verified against the certificate store compiled into OpenSSL (never
+SSL_CERT_FILE or SSL_CERT_DIR), ignoring proxy settings, refusing any redirect. CI keeps that list
+equal to main's files. Nothing local can redefine it: not a git config, ssh setting, replace ref,
+remote, a checksums list beside the files, nor a checkout's state. If it cannot be read, nothing is
+applied (offline machines cannot apply; they can still run reports that do not need it).
+
+What this protects against, and what it does not:
+  - It stops MISTAKES on the normal path: a draft, an edited copy, a file from an unmerged branch, a
+    stale or foreign folder, a list cut short or garbled, an unreachable list. Each is refused before
+    any statement runs.
+  - It also closes the tampering cases a reviewer has tried and that need no special rights: proxy
+    variables, a home-made certificate named in SSL_CERT_FILE or SSL_CERT_DIR, a redirect, a local
+    checksums list, git config or GIT_* variables, a file swapped between check and run.
+  - It is NOT a defence against someone who controls the machine or the repository: root (who can
+    add a certificate to the system store or edit this file), a fake `git` or Python on PATH, an
+    edited git index, or a bad change that is reviewed and merged to main. Review and access control
+    cover those.
 
 Pure functions plus a few cursor helpers; no connection is opened here, so it is testable without a
 database.
@@ -23,6 +36,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import ssl
 import subprocess
 import urllib.request
 from pathlib import Path
@@ -64,6 +78,8 @@ def parse_checksums(text: str) -> dict[str, str]:
         m = re.fullmatch(r"([0-9a-f]{64})  (\S+\.sql)", line)
         if not m:
             raise UnreviewedMigration(f"malformed line in {CHECKSUMS_NAME}: {line[:80]!r}")
+        if m.group(2) in out:
+            raise UnreviewedMigration(f"{CHECKSUMS_NAME} lists {m.group(2)} twice. Refusing.")
         out[m.group(2)] = m.group(1)
     return out
 
@@ -72,12 +88,45 @@ def current_checksums(schema_dir: Path) -> dict[str, str]:
     return {f.name: fingerprint(f.read_bytes()) for f in sorted(Path(schema_dir).glob("*.sql"))}
 
 
+def tls_context() -> ssl.SSLContext:
+    """A TLS context that trusts only the certificate store compiled into OpenSSL.
+
+    urllib's default context also trusts whatever SSL_CERT_FILE or SSL_CERT_DIR names, so anyone who
+    can set an environment variable could make a home-made certificate vouch for a fake GitHub. This
+    one never reads them. Refuses when the machine has no such store."""
+    p = ssl.get_default_verify_paths()
+    cafile = p.openssl_cafile if p.openssl_cafile and os.path.isfile(p.openssl_cafile) else None
+    capath = p.openssl_capath if p.openssl_capath and os.path.isdir(p.openssl_capath) else None
+    if not cafile and not capath:
+        raise UnreviewedMigration(
+            "no system certificate store was found (OpenSSL's own cafile and capath are both missing), "
+            "so main's list cannot be verified. Refusing.")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)       # hostname check and CERT_REQUIRED by default
+    ctx.load_verify_locations(cafile=cafile, capath=capath)
+    return ctx
+
+
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """Any 3xx is a refusal: the list is read from exactly one address, never where it points."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise UnreviewedMigration(
+            f"main's {CHECKSUMS_NAME} was redirected ({code} to {str(newurl)[:120]}). Refusing.")
+
+
+def opener() -> urllib.request.OpenerDirector:
+    """No proxy (environment proxy variables are ignored), the OpenSSL store only, no redirects."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                       urllib.request.HTTPSHandler(context=tls_context()),
+                                       _RefuseRedirect())
+
+
 def _read_url(url: str) -> bytes:
-    """HTTPS GET with the default certificate checks, no proxy, a size cap. Tests replace this."""
+    """HTTPS GET through opener(), with a size cap. Tests replace this."""
     if not url.startswith("https://"):
         raise UnreviewedMigration(f"refusing a non-HTTPS source: {url}")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(url, timeout=30) as r:
+    with opener().open(url, timeout=30) as r:
+        if r.geturl() != url:
+            raise UnreviewedMigration(f"{url} was answered from {r.geturl()[:120]}. Refusing.")
         data = r.read(MAX_LIST_BYTES + 1)
     if len(data) > MAX_LIST_BYTES:
         raise UnreviewedMigration(f"{url} is larger than {MAX_LIST_BYTES} bytes. Refusing.")
@@ -89,7 +138,11 @@ def reviewed_fingerprints(schema_dir: Path | None = None, *, require_checkout: b
 
     schema_dir is used only for require_checkout (the house runner): the folder must then be tracked
     in a git checkout, so files cannot come from an export, a symlink or a pruned worktree. It never
-    supplies the list."""
+    supplies the list.
+
+    The checkout test catches MISTAKES only. It does not prove which repository the checkout belongs
+    to: any git repository passes, and so do an edited index or a fake `git` on PATH. That is
+    deliberate: a file is applied only if it also matches main's list, which is the guard."""
     if require_checkout:
         if schema_dir is None or checkout_root(Path(schema_dir)) is None:
             raise UnreviewedMigration(
@@ -132,6 +185,8 @@ def require_reviewed(contents: dict[str, bytes], reviewed: dict[str, str]) -> No
 
 
 # --- git: only the house runner's "must be a tracked checkout" policy ------------------------
+# A check against mistakes (an export, a loose folder, untracked files), not against tampering:
+# see reviewed_fingerprints. Main's list decides what is reviewed.
 
 def _clean_env() -> dict[str, str]:
     """Environment for the read-only git calls below: no GIT_* variable, no global or system config."""

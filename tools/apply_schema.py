@@ -14,8 +14,10 @@ asserts on every push.
 
 Only reviewed files are applied: each pending file must match the file of the same name on main
 (main's schema/checksums.txt, read over verified HTTPS), or the run is refused before any statement.
-The one exemption is a database on this machine (the live connection is a Unix socket or loopback)
-with no db_identity table in any schema and an EMPTY ledger before this run: CI's fresh database.
+The one exemption is a THROWAWAY database on this machine: the live connection is a Unix socket or
+loopback, no db_identity table exists in any schema, the ledger was EMPTY before this run, and the
+database holds no other table, view or sequence at all (CI's fresh database). A database with any
+data, or with its ledger in another schema, gets no exemption.
 --status never refuses: it reports what a real run would refuse, and exits 0 as before.
 """
 from __future__ import annotations
@@ -98,7 +100,8 @@ def main() -> int:
     if contents:
         # The exemption is decided from the LIVE connection and the database itself, never the URL.
         if (not done and ml.connection_is_local(conn)
-                and not ml.database_has_identity_table(cur)):
+                and not ml.database_has_identity_table(cur)
+                and ml.database_is_empty(cur)):
             pass
         else:
             try:

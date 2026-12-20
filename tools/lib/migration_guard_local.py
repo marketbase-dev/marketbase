@@ -33,3 +33,18 @@ def database_has_identity_table(cur) -> bool:
                 "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE c.relname = 'db_identity' AND c.relkind IN ('r','p','v','m','f'))")
     return bool(cur.fetchone()[0])
+
+
+def database_is_empty(cur) -> bool:
+    """True when the database holds no table, view, sequence or other relation outside the system
+    schemas, apart from public.schema_migrations itself (which the tool creates before asking).
+
+    The exemption is for a THROWAWAY database. An unstamped database that holds anything, even one
+    unrelated table, or a ledger kept in another schema, is not throwaway and gets no exemption."""
+    cur.execute("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c "
+                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE c.relkind IN ('r','p','v','m','f','S') "
+                "AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+                "AND n.nspname !~ '^pg_(toast|temp)' "
+                "AND NOT (n.nspname = 'public' AND c.relname = 'schema_migrations'))")
+    return not cur.fetchone()[0]

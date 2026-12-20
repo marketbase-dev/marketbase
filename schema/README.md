@@ -52,5 +52,22 @@ applying needs network access to GitHub). `checksums.txt` is generated
 (`python3 scripts/schema_checksums.py --write`) and CI fails a pull request whose list does not equal its files.
 Since 126 each applied row also stores a sha256 `fingerprint` of the file it ran, so
 `migrate_all_clients.py --dry-run` shows a database that ran something other than the reviewed file, and any
-applied migration that is not on main. A database on this machine with no `db_identity` table and an empty
-ledger (CI's) is the only exemption.
+applied migration that is not on main. The only exemption is a throwaway database on this machine: no
+`db_identity` table, an empty ledger, and no other table, view or sequence (CI's fresh database).
+
+### What the guard protects against
+
+It is a guard against **mistakes on the normal path**, plus the tampering cases that reviewers have tried and
+that need no special rights. It is not a defence against someone who controls the machine or the repository.
+
+| Case | Result |
+| --- | --- |
+| A draft, an edited copy, or a file from an unmerged branch is pending | refused before any statement runs |
+| Main's list cannot be read, is empty, garbled, cut short, too large, or names a file twice | refused |
+| A `checksums.txt` beside the files, git config, `GIT_*` variables, a remote or a replace ref says a file is reviewed | ignored: only main's list counts |
+| Proxy variables (`HTTPS_PROXY` and the rest) point at another server | ignored: the list is fetched directly |
+| `SSL_CERT_FILE` or `SSL_CERT_DIR` names a home-made certificate for a fake GitHub | ignored: only OpenSSL's built-in store is trusted |
+| The address redirects (to plain http, another repository or branch) | refused |
+| A file is changed between the check and the run | the checked bytes are the bytes run |
+| A database with data but no `db_identity` table and no ledger, or its ledger in another schema | no exemption: checked against main |
+| **Not covered:** root on the machine (can add a certificate to the system store or edit the tool), a fake `git` or Python first on `PATH`, an edited git index, or a bad migration that is reviewed and merged to main | review, access control and CI cover these, not this guard |

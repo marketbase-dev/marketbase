@@ -52,6 +52,8 @@ class Cur:
         q = self.last
         if "pg_attribute" in q:
             return (1,) if self.db.has_col else None
+        if "nspname !~" in q:
+            return (self.db.has_data,)         # any relation besides public.schema_migrations
         if "pg_catalog.pg_class" in q:
             return (self.db.stamped,)          # any-schema lookup: search_path cannot hide it
         return None
@@ -76,9 +78,11 @@ class Info:
 
 class Db:
     """A fake connection that records every statement."""
-    def __init__(self, host="localhost", hostaddr="127.0.0.1", stamped=False, ledger=None, has_col=False):
+    def __init__(self, host="localhost", hostaddr="127.0.0.1", stamped=False, ledger=None, has_col=False,
+                 has_data=False):
         self.info = Info(host, hostaddr)
         self.stamped, self.ledger, self.has_col = stamped, dict(ledger or {}), has_col
+        self.has_data = has_data
         self.executed, self.on_execute = [], None
         self.search_path_pinned, self.hide_ledger_until_pinned = False, False
 
@@ -228,6 +232,16 @@ def main() -> int:
         d = Db(ledger={"001_a.sql": None})
         rc, out = go("postgresql://u:p@localhost:5432/x", d)
         check("apply_schema.py gives a loopback database that is already migrated no exemption",
+              rc == 1 and not d.ran(DRAFT))
+
+        # fix of the third review: an unstamped database with ANY data is not throwaway
+        d = Db(has_data=True)
+        rc, out = go("postgresql://u:p@localhost:5432/x", d)
+        check("apply_schema.py gives an unstamped loopback database holding data no exemption (empty ledger)",
+              rc == 1 and not d.ran(DRAFT) and d.ran("nspname !~"))
+        d = Db(host="/var/run/postgresql", hostaddr="", has_data=True)
+        rc, out = go("postgresql:///x", d)
+        check("apply_schema.py gives an unstamped Unix-socket database holding data no exemption",
               rc == 1 and not d.ran(DRAFT))
 
         d = Db()

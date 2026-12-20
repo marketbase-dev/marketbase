@@ -9,8 +9,9 @@
 --                                   NULL on every row written before this migration: nobody saw
 --                                   what ran then, so no value is invented for it.
 --
--- The tool (tools/lib/migration_guard.py) refuses a file that is not on origin/main, and its dry
--- run lists any row whose fingerprint differs from the reviewed file.
+-- The tool (tools/lib/migration_guard.py) refuses a file that differs from main's list
+-- (schema/checksums.txt on main, read over HTTPS), and its dry run lists any row whose fingerprint
+-- differs from the reviewed file.
 --
 -- Additive and idempotent: one nullable column, no row changes, no data written.
 --
