@@ -24,3 +24,12 @@ def connection_is_local(conn) -> bool:
         return ipaddress.ip_address(getattr(info, "hostaddr", "") or "").is_loopback
     except ValueError:
         return False
+
+
+def database_has_identity_table(cur) -> bool:
+    """True when ANY schema holds a table named db_identity (a stamped MarketBase instance). Read from
+    pg_catalog, so no search_path can hide it."""
+    cur.execute("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c "
+                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE c.relname = 'db_identity' AND c.relkind IN ('r','p','v','m','f'))")
+    return bool(cur.fetchone()[0])

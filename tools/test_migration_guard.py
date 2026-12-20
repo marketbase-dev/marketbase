@@ -221,9 +221,9 @@ def main() -> int:
 
     # stamp check reads pg_catalog (any schema), not a name resolved through search_path
     c = FakeCur(False, [], stamp=True)
-    check("a stamped database is recognised", mg.database_has_identity_table(c) is True
+    check("a stamped database is recognised", ml.database_has_identity_table(c) is True
           and "pg_catalog.pg_class" in c.last and "to_regclass" not in c.last)
-    check("an unstamped database is recognised", mg.database_has_identity_table(FakeCur(False, [])) is False)
+    check("an unstamped database is recognised", ml.database_has_identity_table(FakeCur(False, [])) is False)
 
     # the exemption's connection test
     class Info:

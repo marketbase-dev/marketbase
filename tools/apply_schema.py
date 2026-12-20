@@ -98,7 +98,7 @@ def main() -> int:
     if contents:
         # The exemption is decided from the LIVE connection and the database itself, never the URL.
         if (not done and ml.connection_is_local(conn)
-                and not mg.database_has_identity_table(cur)):
+                and not ml.database_has_identity_table(cur)):
             pass
         else:
             try:

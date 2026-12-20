@@ -172,17 +172,6 @@ def checkout_root(schema_dir: Path) -> Path | None:
     return root
 
 
-# --- the exemption's stamp check ---------------------------------------------------------------
-
-def database_has_identity_table(cur) -> bool:
-    """True when ANY schema holds a table named db_identity (a stamped MarketBase instance). Read from
-    pg_catalog, so no search_path can hide it."""
-    cur.execute("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c "
-                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-                "WHERE c.relname = 'db_identity' AND c.relkind IN ('r','p','v','m','f'))")
-    return bool(cur.fetchone()[0])
-
-
 # --- ledger helpers (cursor-level, no connection management) --------------------------------
 
 def has_fingerprint_column(cur) -> bool:
