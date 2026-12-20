@@ -134,7 +134,7 @@ def main() -> int:
             mg.reviewed_fingerprints(schema)
             check("an unexpected origin URL is refused", False)
         except mg.UnreviewedMigration as e:
-            check("an unexpected origin URL is refused", "not the MarketBase repository" in str(e))
+            check("an unexpected origin URL is refused", "not this project" in str(e))
         mg.ORIGIN_PATTERN = re.compile(r".*origin\.git$")
 
         # fail closed

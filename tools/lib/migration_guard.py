@@ -85,7 +85,7 @@ def _checkout_fingerprints(root: Path, schema_dir: Path, fetch: bool) -> dict[st
     url = _git(root, "remote", "get-url", REMOTE, text=True)
     if url.returncode != 0 or not ORIGIN_PATTERN.match(url.stdout.strip()):
         raise UnreviewedMigration(
-            f"remote '{REMOTE}' of {root} is {url.stdout.strip() or 'missing'}, not the MarketBase "
+            f"remote '{REMOTE}' of {root} is {url.stdout.strip() or 'missing'}, not this project's "
             f"repository, so its main branch does not define 'reviewed'. Refusing.")
     ref = f"{REMOTE}/{BRANCH}"
     if fetch:
@@ -140,7 +140,7 @@ def _shipped_fingerprints(schema_dir: Path) -> dict[str, str]:
     p = Path(schema_dir) / CHECKSUMS_NAME
     if not p.is_file():
         raise UnreviewedMigration(
-            f"{schema_dir} is not a git checkout of the MarketBase repository and has no "
+            f"{schema_dir} is not a git checkout of this repository and has no "
             f"{CHECKSUMS_NAME}, so its files cannot be matched to a reviewed list. Refusing. "
             f"Update the plugin, or apply from a git clone.")
     fps = parse_checksums(p.read_text(encoding="utf-8"))
@@ -162,7 +162,7 @@ def reviewed_fingerprints(schema_dir: Path, *, fetch: bool = True,
         return _checkout_fingerprints(root, schema_dir, fetch)
     if not allow_checksums:
         raise UnreviewedMigration(
-            f"{schema_dir} is not tracked in a git checkout of the MarketBase repository. This runner "
+            f"{schema_dir} is not tracked in a git checkout of this repository. This runner "
             f"applies only from such a checkout, verified against a fresh fetch of {REMOTE}/{BRANCH}. Refusing.")
     return _shipped_fingerprints(schema_dir)
 

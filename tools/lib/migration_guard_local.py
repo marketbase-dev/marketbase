@@ -27,7 +27,7 @@ def connection_is_local(conn) -> bool:
 
 
 def database_has_identity(cur) -> bool:
-    """A MarketBase instance stamps itself in db_identity; such a database never takes the exemption
+    """A database instance stamps itself in db_identity; such a database never takes the exemption
     (a local tunnel to a client database looks like loopback)."""
     cur.execute("SELECT to_regclass('db_identity') IS NOT NULL")
     if not cur.fetchone()[0]:
