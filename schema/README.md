@@ -43,3 +43,10 @@ later one would skip the inserted one forever.
 Migrations are for schema that every instance benefits from equally. Flagging a
 particular company as a competitor, backfilling one org's leads, or re-running a
 classifier over one cohort are one-shot scripts.
+
+## Only reviewed files are applied
+
+The tool compares each pending file with the same file on `origin/main` and refuses the whole run if any
+differs or is missing there. Since 126 each applied row also stores a sha256 `fingerprint` of the file it ran,
+so `migrate_all_clients.py --dry-run` shows a database that ran something other than the reviewed file. A
+database being applied from a throwaway runner (loopback host) in CI is the only exemption.

@@ -18,7 +18,15 @@ schema and the same skill set. Two rules follow:
    `marketbase-migrate-all-clients` and become load-bearing for downstream
    skills. Each new migration raises the cost of every future change.
 
-2. **Never use migrations for client-specific data.** Examples of things
+2. **Only reviewed files reach a database (126).** The migration tool (`lib.apply_schema`,
+   `migrate_all_clients.py`, `apply_schema.py`) refuses any pending file that is not byte-identical to the same
+   file on `origin/main`, before the first statement runs. It also refuses when `origin/main` cannot be fetched.
+   There is no override: to apply a change, merge it first. Each applied row records the file's fingerprint in
+   `schema_migrations.fingerprint`, and `migrate_all_clients.py --dry-run` lists any row whose fingerprint differs
+   from the reviewed file (rows from before 126 carry none: their content was never recorded). Never hand-run a
+   schema file through `connect()` or point the tool at another folder to get past this.
+
+3. **Never use migrations for client-specific data.** Examples of things
    that are NOT migrations:
    - Flagging a particular company as a competitor / security vendor /
      customer for one client → INSERT INTO company_relationships via a

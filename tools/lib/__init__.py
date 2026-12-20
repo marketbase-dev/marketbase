@@ -430,7 +430,11 @@ def connect(client: str, *, _skip_identity: bool = False):
 
 
 # Schema migrations — applied in order on init.
-SCHEMA_DIR = Path(__file__).resolve().parent.parent / "schema"
+# tools/lib/__init__.py -> the repo's schema/ is two levels up (tools/schema never existed, so this
+# used to be an empty list and apply_schema() applied nothing).
+SCHEMA_DIR = next((d for d in (Path(__file__).resolve().parents[2] / "schema",
+                               Path(__file__).resolve().parent.parent / "schema") if d.is_dir()),
+                  Path(__file__).resolve().parents[2] / "schema")
 MIGRATIONS = sorted(SCHEMA_DIR.glob("*.sql"))
 
 
@@ -450,6 +454,21 @@ def applied_migrations(client: str) -> set[str]:
             conn.commit()
             cur.execute("SELECT filename FROM schema_migrations")
             return {r[0] for r in cur.fetchall()}
+
+
+def ledger_report(client: str) -> dict:
+    """Dry-run view of one client's ledger against the reviewed files on origin/main (read-only).
+    Raises UnreviewedMigration when the reviewed list cannot be read."""
+    from . import migration_guard as mg
+    reviewed = mg.reviewed_fingerprints(SCHEMA_DIR)
+    with connect(client) as conn:
+        with conn.cursor() as cur:
+            cur.execute(_TRACKING_TABLE_SQL)
+            conn.commit()
+            rep = mg.ledger_report(cur, reviewed)
+    rep["unreviewed_pending"] = mg.unreviewed(
+        [f for f in MIGRATIONS if f.name not in applied_migrations(client)], reviewed)
+    return rep
 
 
 _RE_COMPANY_SLUG = re.compile(r"linkedin\.com/company/([A-Za-z0-9_\-]+)", re.I)
@@ -623,7 +642,12 @@ def apply_schema(client: str, *, backfill_existing: bool = True) -> dict[str, li
     pre-existing migrations as applied IF the DB already has the `leads`
     table (the canonical indicator that 001_identity has been run). This
     avoids re-running idempotent-but-noisy SQL on legacy clients.
+
+    GUARD (schema 126): every pending file must be byte-identical to the same file on
+    origin/main, checked before the first statement runs; otherwise UnreviewedMigration is
+    raised and nothing is applied. Each applied row records the file's fingerprint.
     """
+    from . import migration_guard as mg
     with connect(client) as conn:
         with conn.cursor() as cur:
             cur.execute(_TRACKING_TABLE_SQL)
@@ -648,16 +672,18 @@ def apply_schema(client: str, *, backfill_existing: bool = True) -> dict[str, li
                     cur.execute("SELECT filename FROM schema_migrations")
                     already = {r[0] for r in cur.fetchall()}
 
+        pending = [f for f in MIGRATIONS if f.name not in already]
+        if pending:
+            mg.require_reviewed(pending, mg.reviewed_fingerprints(SCHEMA_DIR))
         applied, skipped = [], []
         for sql_file in MIGRATIONS:
             if sql_file.name in already:
                 skipped.append(sql_file.name)
                 continue
+            data = sql_file.read_bytes()      # run exactly the bytes that were fingerprinted
             with conn.cursor() as cur:
-                cur.execute(sql_file.read_text())
-                cur.execute(
-                    "INSERT INTO schema_migrations (filename) VALUES (%s) "
-                    "ON CONFLICT (filename) DO NOTHING", (sql_file.name,))
+                cur.execute(data.decode("utf-8"))
+                mg.record_applied(cur, sql_file.name, mg.fingerprint(data))
             conn.commit()
             applied.append(sql_file.name)
     return {"applied": applied, "skipped": skipped}

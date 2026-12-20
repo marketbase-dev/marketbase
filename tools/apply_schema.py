@@ -24,6 +24,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 SCHEMA_DIR = Path(__file__).resolve().parent.parent / "schema"
 
 
+def _load_guard():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "migration_guard", Path(__file__).resolve().parent / "lib" / "migration_guard.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _is_throwaway(url: str) -> bool:
+    """CI's own database on the runner: the one target that may take files not yet on main."""
+    from urllib.parse import urlparse
+    return (urlparse(url).hostname or "") in ("localhost", "127.0.0.1", "::1")
+
+
 def _connect(url: str):
     try:
         import psycopg
@@ -67,7 +82,14 @@ def main() -> int:
     cur.execute("SELECT filename FROM schema_migrations")
     done = {r[0] for r in cur.fetchall()}
 
+    mg = _load_guard()
     pending = [f for f in files if f.name not in done]
+    # Any database that is not the runner's own loopback one takes reviewed files only.
+    if pending and not _is_throwaway(url):
+        try:
+            mg.require_reviewed(pending, mg.reviewed_fingerprints(SCHEMA_DIR))
+        except mg.UnreviewedMigration as e:
+            return _die(str(e))
     if args.status:
         print(f"applied: {len(done)}  pending: {len(pending)}")
         for f in pending:
@@ -79,9 +101,9 @@ def main() -> int:
         if f.name in done:
             continue
         try:
-            cur.execute(f.read_text(encoding="utf-8"))
-            cur.execute("INSERT INTO schema_migrations (filename) VALUES (%s) "
-                        "ON CONFLICT DO NOTHING", (f.name,))
+            data = f.read_bytes()
+            cur.execute(data.decode("utf-8"))
+            mg.record_applied(cur, f.name, mg.fingerprint(data))
             applied += 1
             print(f"  applied  {f.name}")
         except Exception as e:

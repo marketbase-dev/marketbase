@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lib import apply_schema, applied_migrations, MIGRATIONS
+from lib import apply_schema, applied_migrations, ledger_report, MIGRATIONS
 
 
 def discover_clients() -> list[str]:
@@ -53,10 +53,22 @@ def main() -> int:
             if args.dry_run:
                 already = applied_migrations(client)
                 to_apply = [m.name for m in MIGRATIONS if m.name not in already]
+                rep = ledger_report(client)
                 if to_apply:
                     print(f"  would apply: {', '.join(to_apply)}")
                 else:
                     print(f"  ✓ up to date ({len(already)} migrations applied)")
+                for name, why in rep["unreviewed_pending"]:
+                    print(f"  ✗ WOULD REFUSE {name}: {why}")
+                    any_failed = True
+                if not rep["column"]:
+                    print("  ledger: no fingerprint column yet (schema 126 pending); content of applied files unverified")
+                else:
+                    print(f"  ledger: {rep['verified']} verified, {rep['unstamped']} applied before 126 "
+                          f"(content unknown), {len(rep['mismatch'])} MISMATCH")
+                for name in rep["mismatch"]:
+                    print(f"  ✗ MISMATCH {name}: the database ran a different file than the reviewed one on origin/main")
+                    any_failed = True
             else:
                 result = apply_schema(client)
                 if result["applied"]:
