@@ -46,7 +46,10 @@ classifier over one cohort are one-shot scripts.
 
 ## Only reviewed files are applied
 
-The tool compares each pending file with the same file on `origin/main` and refuses the whole run if any
-differs or is missing there. Since 126 each applied row also stores a sha256 `fingerprint` of the file it ran,
-so `migrate_all_clients.py --dry-run` shows a database that ran something other than the reviewed file. A
-database being applied from a throwaway runner (loopback host) in CI is the only exemption.
+The tool compares each pending file with the reviewed copy and refuses the whole run if any is missing or
+differs: the same file on `origin/main` inside a git checkout, or the fingerprint in `checksums.txt` for an
+installed plugin copy. `checksums.txt` is generated (`python3 scripts/schema_checksums.py --write`) and CI
+fails a pull request whose list does not equal its files. Since 126 each applied row also stores a sha256
+`fingerprint` of the file it ran, so `migrate_all_clients.py --dry-run` shows a database that ran something
+other than the reviewed file. A database on this machine that is not a stamped instance (CI's) is the only
+exemption.

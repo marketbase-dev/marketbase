@@ -7,6 +7,8 @@ Run: python3 tools/test_migration_guard.py
 from __future__ import annotations
 
 import importlib.util
+import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -61,53 +63,135 @@ class FakeCur:
         return self.rows
 
 
+def contents_of(schema):
+    return mg.read_files(sorted(schema.glob("*.sql")))
+
+
+def refused(contents, reviewed):
+    try:
+        mg.require_reviewed(contents, reviewed)
+        return False
+    except mg.UnreviewedMigration:
+        return True
+
+
 def main() -> int:
     check("fingerprint ignores CRLF", mg.fingerprint(b"a\r\nb\r\n") == mg.fingerprint("a\nb\n"))
     check("fingerprint sees a changed byte", mg.fingerprint("a") != mg.fingerprint("b"))
+    mg.ORIGIN_PATTERN = re.compile(r".*origin\.git$")      # the temp world's origin stands in for GitHub
 
     with tempfile.TemporaryDirectory() as t:
         work = make_world(Path(t))
         schema = work / "schema"
         reviewed = mg.reviewed_fingerprints(schema)
         check("reads both reviewed files from origin/main", set(reviewed) == {"001_a.sql", "002_b.sql"})
+        check("identical files pass", mg.unreviewed(contents_of(schema), reviewed) == [])
 
-        files = sorted(schema.glob("*.sql"))
-        check("identical files pass", mg.unreviewed(files, reviewed) == [])
-        mg.require_reviewed(files, reviewed)
-
-        # a draft that exists only on disk
         (schema / "003_draft.sql").write_text("SELECT 3;\n")
-        bad = mg.unreviewed(sorted(schema.glob("*.sql")), reviewed)
-        check("a file not on origin/main is refused", [n for n, _ in bad] == ["003_draft.sql"])
-        try:
-            mg.require_reviewed(sorted(schema.glob("*.sql")), reviewed)
-            check("require_reviewed raises for a draft", False)
-        except mg.UnreviewedMigration as e:
-            check("require_reviewed raises for a draft", "003_draft.sql" in str(e) and "Nothing was run" in str(e))
-
-        # committed locally but never pushed: still not on origin/main
+        check("a file not on origin/main is refused", refused(contents_of(schema), reviewed))
         git(work, "add", "-A"); git(work, "commit", "-m", "draft")
         reviewed2 = mg.reviewed_fingerprints(schema)
-        check("a committed but unpushed file is still refused",
-              [n for n, _ in mg.unreviewed(sorted(schema.glob("*.sql")), reviewed2)] == ["003_draft.sql"])
+        bad = mg.unreviewed(contents_of(schema), reviewed2)
+        check("a committed but unpushed file is still refused", [n for n, _ in bad] == ["003_draft.sql"])
 
-        # a reviewed file edited on disk
         (schema / "002_b.sql").write_text("SELECT 2; -- edited\n")
-        bad = mg.unreviewed([schema / "002_b.sql"], reviewed2)
+        bad = mg.unreviewed(mg.read_files([schema / "002_b.sql"]), reviewed2)
         check("an edited reviewed file is refused", bad and "differs" in bad[0][1])
+        (schema / "002_b.sql").write_text("SELECT 2;\n")
+
+        # a narrowed fetch refspec must not leave origin/main stale
+        git(work, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
+        other = Path(t) / "other"
+        subprocess.run(["git", "clone", str(Path(t) / "origin.git"), str(other)], check=True, capture_output=True)
+        git(other, "config", "user.email", "t@example.com"); git(other, "config", "user.name", "t")
+        (other / "schema" / "002_b.sql").write_text("SELECT 22;\n")
+        git(other, "commit", "-am", "supersede"); git(other, "push", "origin", "HEAD:main")
+        fresh = mg.reviewed_fingerprints(schema)
+        check("narrowed refspec: old 002 no longer passes (origin/main refreshed)",
+              refused(mg.read_files([schema / "002_b.sql"]), fresh))
+        git(work, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+
+        # env and config tricks cannot redefine origin/main
+        os.environ["GIT_CONFIG_COUNT"] = "1"
+        os.environ["GIT_CONFIG_KEY_0"] = f"url.{t}/nowhere.insteadOf"
+        os.environ["GIT_CONFIG_VALUE_0"] = str(Path(t) / "origin.git")
+        try:
+            mg.reviewed_fingerprints(schema)
+            check("GIT_CONFIG_* does not break or redirect the guard", True)
+        except mg.UnreviewedMigration:
+            check("GIT_CONFIG_* does not break or redirect the guard", False)
+        finally:
+            for k in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"):
+                os.environ.pop(k)
+
+        # origin must be the expected repository
+        mg.ORIGIN_PATTERN = re.compile(r"^git@github\.com:marketbase-dev/marketbase\.git$")
+        try:
+            mg.reviewed_fingerprints(schema)
+            check("an unexpected origin URL is refused", False)
+        except mg.UnreviewedMigration as e:
+            check("an unexpected origin URL is refused", "not the MarketBase repository" in str(e))
+        mg.ORIGIN_PATTERN = re.compile(r".*origin\.git$")
 
         # fail closed
         git(work, "remote", "set-url", "origin", str(Path(t) / "missing.git"))
+        mg.ORIGIN_PATTERN = re.compile(r".*missing\.git$")
         try:
             mg.reviewed_fingerprints(schema)
             check("unreachable origin fails closed", False)
         except mg.UnreviewedMigration:
             check("unreachable origin fails closed", True)
+
+    # installed copy: no git, shipped checksums.txt
+    with tempfile.TemporaryDirectory() as t:
+        sd = Path(t) / "schema"
+        sd.mkdir()
+        (sd / "001_a.sql").write_text("SELECT 1;\n")
         try:
-            mg.reviewed_fingerprints(Path(t) / "nowhere")
-            check("a folder outside git fails closed", False)
-        except (mg.UnreviewedMigration, OSError, subprocess.SubprocessError):
-            check("a folder outside git fails closed", True)
+            mg.reviewed_fingerprints(sd)
+            check("no git and no checksums.txt: refused", False)
+        except mg.UnreviewedMigration:
+            check("no git and no checksums.txt: refused", True)
+        (sd / mg.CHECKSUMS_NAME).write_text(mg.render_checksums(mg.current_checksums(sd)))
+        rev = mg.reviewed_fingerprints(sd)
+        check("no git: a file matching checksums.txt passes", not refused(contents_of(sd), rev))
+        (sd / "002_draft.sql").write_text("SELECT 2;\n")
+        check("no git: a file missing from checksums.txt is refused", refused(contents_of(sd), rev))
+        (sd / "002_draft.sql").unlink()
+        (sd / "001_a.sql").write_text("SELECT 1; -- edited\n")
+        check("no git: a file that differs from checksums.txt is refused", refused(contents_of(sd), rev))
+        (sd / mg.CHECKSUMS_NAME).write_text("not a checksum line\n")
+        try:
+            mg.reviewed_fingerprints(sd)
+            check("a malformed checksums.txt is refused", False)
+        except mg.UnreviewedMigration:
+            check("a malformed checksums.txt is refused", True)
+
+    # an enclosing repository that does not track the schema folder (plugin cache inside a config repo)
+    with tempfile.TemporaryDirectory() as t:
+        outer = Path(t)
+        subprocess.run(["git", "init", "-q", str(outer)], check=True)
+        sd = outer / "cache" / "schema"
+        sd.mkdir(parents=True)
+        (sd / "001_a.sql").write_text("SELECT 1;\n")
+        (sd / mg.CHECKSUMS_NAME).write_text(mg.render_checksums(mg.current_checksums(sd)))
+        check("untracked schema inside another repo uses checksums.txt", mg.checkout_root(sd) is None
+              and not refused(contents_of(sd), mg.reviewed_fingerprints(sd)))
+
+    # the exemption is decided from the live connection
+    class Info:
+        def __init__(self, host="", hostaddr=""):
+            self.host, self.hostaddr = host, hostaddr
+
+    class Conn:
+        def __init__(self, **kw):
+            self.info = Info(**kw)
+
+    check("loopback address is local", mg.connection_is_local(Conn(host="localhost", hostaddr="127.0.0.1")))
+    check("IPv6 loopback is local", mg.connection_is_local(Conn(host="localhost", hostaddr="::1")))
+    check("a Unix socket is local", mg.connection_is_local(Conn(host="/var/run/postgresql")))
+    check("a remote address is not local", not mg.connection_is_local(Conn(host="localhost", hostaddr="203.0.113.5")))
+    check("an unknown address is not local", not mg.connection_is_local(Conn(host="db.example.com", hostaddr="")))
 
     # ledger report
     rev = {"001_a.sql": "aa", "002_b.sql": "bb"}

@@ -30,6 +30,11 @@ python3 tools/apply_schema.py --instance <name>
 
 The runner records applied files in `schema_migrations`, skips completed migrations, and stops on errors. Use this tracked runner rather than replaying every SQL file manually. Inspect pending migrations before changing an existing instance.
 
+A hosted database takes only reviewed files. From a git clone the tool checks each pending file against
+`origin/main`; from an installed plugin copy it checks them against the shipped `schema/checksums.txt`. Either
+way a file that is missing from the reviewed list, or differs, stops the run before any statement.
+`--status` shows what a real run would refuse. A throwaway Postgres on this machine is exempt.
+
 ## Verify
 
 Confirm the core tables exist and report what was applied:

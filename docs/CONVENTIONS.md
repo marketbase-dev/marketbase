@@ -19,12 +19,17 @@ schema and the same skill set. Two rules follow:
    skills. Each new migration raises the cost of every future change.
 
 2. **Only reviewed files reach a database (126).** The migration tool (`lib.apply_schema`,
-   `migrate_all_clients.py`, `apply_schema.py`) refuses any pending file that is not byte-identical to the same
-   file on `origin/main`, before the first statement runs. It also refuses when `origin/main` cannot be fetched.
-   There is no override: to apply a change, merge it first. Each applied row records the file's fingerprint in
-   `schema_migrations.fingerprint`, and `migrate_all_clients.py --dry-run` lists any row whose fingerprint differs
-   from the reviewed file (rows from before 126 carry none: their content was never recorded). Never hand-run a
-   schema file through `connect()` or point the tool at another folder to get past this.
+   `tools/apply_schema.py`, the house runner) refuses any pending file that is not byte-identical to the
+   reviewed copy, before the first statement runs. Reviewed means the same file on `origin/main` when the
+   schema folder is a git checkout of this repository (a failed fetch also refuses), and the same fingerprint
+   in `schema/checksums.txt` when it is not, as in an installed plugin copy (CI keeps that file equal to the
+   files; regenerate it with `python3 scripts/schema_checksums.py --write` in any pull request that adds or edits
+   a migration). There is no override flag. The one exemption is a database on this machine (the live connection
+   is a Unix socket or loopback) that carries no instance identity stamp, which is CI's throwaway database.
+   Each applied row records the file's fingerprint in `schema_migrations.fingerprint`, and the dry run lists any
+   row whose fingerprint differs from the reviewed file (rows from before 126 carry none: their content was never
+   recorded). `apply_schema.py --status` only reports a refusal and still exits 0. Never hand-run a schema file
+   through `connect()` or point the tool at another folder to get past this.
 
 3. **Never use migrations for client-specific data.** Examples of things
    that are NOT migrations:

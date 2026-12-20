@@ -132,6 +132,14 @@ jobs:
       - name: Migration guard refuses unreviewed files and reads the ledger
         run: python3 tools/test_migration_guard.py
 
+      - name: Migration entry points refuse unreviewed files (fake connections)
+        run: |
+          pip install --quiet "psycopg[binary]"
+          python3 tools/test_migration_entry_points.py
+
+      - name: Shipped checksums equal the schema files
+        run: python3 scripts/schema_checksums.py --check
+
       - name: Pre-submit placeholder filter
         run: python3 scripts/test_presubmit_layer3.py
 

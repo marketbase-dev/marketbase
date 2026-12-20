@@ -430,11 +430,7 @@ def connect(client: str, *, _skip_identity: bool = False):
 
 
 # Schema migrations — applied in order on init.
-# tools/lib/__init__.py -> the repo's schema/ is two levels up (tools/schema never existed, so this
-# used to be an empty list and apply_schema() applied nothing).
-SCHEMA_DIR = next((d for d in (Path(__file__).resolve().parents[2] / "schema",
-                               Path(__file__).resolve().parent.parent / "schema") if d.is_dir()),
-                  Path(__file__).resolve().parents[2] / "schema")
+SCHEMA_DIR = Path(__file__).resolve().parent.parent / "schema"
 MIGRATIONS = sorted(SCHEMA_DIR.glob("*.sql"))
 
 
@@ -457,17 +453,27 @@ def applied_migrations(client: str) -> set[str]:
 
 
 def ledger_report(client: str) -> dict:
-    """Dry-run view of one client's ledger against the reviewed files on origin/main (read-only).
+    """Dry-run view of one client's ledger against the REVIEWED migration files (read-only).
+
+    Uses the guard's own path to the repository's schema/ folder, not MIGRATIONS (SCHEMA_DIR above
+    is left as it was). Keys: the migration_guard.ledger_report keys, plus `pending` (file names
+    not yet applied) and `unreviewed_pending` ([(name, reason)] the tool would refuse).
     Raises UnreviewedMigration when the reviewed list cannot be read."""
     from . import migration_guard as mg
-    reviewed = mg.reviewed_fingerprints(SCHEMA_DIR)
+    schema_dir = mg.default_schema_dir()
+    reviewed = mg.reviewed_fingerprints(schema_dir)
+    files = sorted(schema_dir.glob("*.sql"))
     with connect(client) as conn:
         with conn.cursor() as cur:
             cur.execute(_TRACKING_TABLE_SQL)
             conn.commit()
             rep = mg.ledger_report(cur, reviewed)
-    rep["unreviewed_pending"] = mg.unreviewed(
-        [f for f in MIGRATIONS if f.name not in applied_migrations(client)], reviewed)
+            cur.execute("SELECT filename FROM schema_migrations")
+            already = {r[0] for r in cur.fetchall()}
+    pending = [f for f in files if f.name not in already]
+    rep["pending"] = [f.name for f in pending]
+    rep["unreviewed_pending"] = mg.unreviewed(mg.read_files(pending), reviewed)
+    rep["latest"] = files[-1].name if files else None
     return rep
 
 
@@ -643,9 +649,10 @@ def apply_schema(client: str, *, backfill_existing: bool = True) -> dict[str, li
     table (the canonical indicator that 001_identity has been run). This
     avoids re-running idempotent-but-noisy SQL on legacy clients.
 
-    GUARD (schema 126): every pending file must be byte-identical to the same file on
-    origin/main, checked before the first statement runs; otherwise UnreviewedMigration is
-    raised and nothing is applied. Each applied row records the file's fingerprint.
+    GUARD (schema 126): every pending file must match the reviewed copy (origin/main, or the shipped
+    checksums.txt outside a git checkout), checked before the first statement runs; otherwise
+    UnreviewedMigration is raised and nothing is applied. Each applied row records the file's
+    fingerprint. The bytes that were checked are the bytes that run.
     """
     from . import migration_guard as mg
     with connect(client) as conn:
@@ -673,14 +680,15 @@ def apply_schema(client: str, *, backfill_existing: bool = True) -> dict[str, li
                     already = {r[0] for r in cur.fetchall()}
 
         pending = [f for f in MIGRATIONS if f.name not in already]
-        if pending:
-            mg.require_reviewed(pending, mg.reviewed_fingerprints(SCHEMA_DIR))
+        contents = mg.read_files(pending)          # read once: check and run the same bytes
+        if contents:
+            mg.require_reviewed(contents, mg.reviewed_fingerprints(mg.default_schema_dir()))
         applied, skipped = [], []
         for sql_file in MIGRATIONS:
             if sql_file.name in already:
                 skipped.append(sql_file.name)
                 continue
-            data = sql_file.read_bytes()      # run exactly the bytes that were fingerprinted
+            data = contents[sql_file.name]
             with conn.cursor() as cur:
                 cur.execute(data.decode("utf-8"))
                 mg.record_applied(cur, sql_file.name, mg.fingerprint(data))

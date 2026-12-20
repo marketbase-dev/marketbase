@@ -11,6 +11,12 @@ applied file in `schema_migrations` and never re-runs one.
 
 Exit code is 0 on success, 1 on failure. Applying twice is a no-op, which CI
 asserts on every push.
+
+Only reviewed files are applied: each pending file must match origin/main (inside a git checkout) or
+the shipped schema/checksums.txt (an installed plugin copy), or the run is refused before any
+statement. The one exemption is a database on this machine (the live connection is a Unix socket or
+loopback) that is not a stamped MarketBase instance, which is what CI's throwaway database is.
+--status never refuses: it reports what a real run would refuse, and exits 0 as before.
 """
 from __future__ import annotations
 
@@ -31,12 +37,6 @@ def _load_guard():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
-
-
-def _is_throwaway(url: str) -> bool:
-    """CI's own database on the runner: the one target that may take files not yet on main."""
-    from urllib.parse import urlparse
-    return (urlparse(url).hostname or "") in ("localhost", "127.0.0.1", "::1")
 
 
 def _connect(url: str):
@@ -84,24 +84,33 @@ def main() -> int:
 
     mg = _load_guard()
     pending = [f for f in files if f.name not in done]
-    # Any database that is not the runner's own loopback one takes reviewed files only.
-    if pending and not _is_throwaway(url):
-        try:
-            mg.require_reviewed(pending, mg.reviewed_fingerprints(SCHEMA_DIR))
-        except mg.UnreviewedMigration as e:
-            return _die(str(e))
+    contents = mg.read_files(pending)       # read once: the bytes checked are the bytes run
+    refusal = None
+    if contents:
+        # The exemption is decided from the LIVE connection, never from the URL text.
+        if mg.connection_is_local(conn) and not mg.database_has_identity(cur):
+            pass
+        else:
+            try:
+                mg.require_reviewed(contents, mg.reviewed_fingerprints(SCHEMA_DIR))
+            except mg.UnreviewedMigration as e:
+                refusal = str(e)
     if args.status:
         print(f"applied: {len(done)}  pending: {len(pending)}")
         for f in pending:
             print(f"  pending  {f.name}")
+        if refusal:
+            print(f"a real run would REFUSE:\n{refusal}")
         return 0
+    if refusal:
+        return _die(refusal)
 
     applied = 0
     for f in files:
         if f.name in done:
             continue
         try:
-            data = f.read_bytes()
+            data = contents[f.name]
             cur.execute(data.decode("utf-8"))
             mg.record_applied(cur, f.name, mg.fingerprint(data))
             applied += 1
