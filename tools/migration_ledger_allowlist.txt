@@ -1,4 +1,5 @@
 # Migrations a client database recorded as applied that are NOT on marketbase origin/main, and are
 # accepted as historical. One per line: <file name><two spaces><one-line reason>. Reviewed in a pull
 # request; never built from a guess. The dry run reports every other such file and exits 1.
-# (empty until the owner has ruled on each listed case)
+# 2026-12-20: 104 only, ruled by the owner; the other applied-but-not-on-main files are still being traced.
+104_competitor_research_and_unipile_accounts_policy.sql  renumbered to 106 (commit 98da3f5), same reviewed change
