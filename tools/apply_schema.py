@@ -12,10 +12,10 @@ applied file in `schema_migrations` and never re-runs one.
 Exit code is 0 on success, 1 on failure. Applying twice is a no-op, which CI
 asserts on every push.
 
-Only reviewed files are applied: each pending file must match origin/main (inside a git checkout) or
-the shipped schema/checksums.txt (an installed plugin copy), or the run is refused before any
-statement. The one exemption is a database on this machine (the live connection is a Unix socket or
-loopback) that is not a stamped MarketBase instance, which is what CI's throwaway database is.
+Only reviewed files are applied: each pending file must match the file of the same name on main
+(main's schema/checksums.txt, read over verified HTTPS), or the run is refused before any statement.
+The one exemption is a database on this machine (the live connection is a Unix socket or loopback)
+with no db_identity table in any schema and an EMPTY ledger before this run: CI's fresh database.
 --status never refuses: it reports what a real run would refuse, and exits 0 as before.
 """
 from __future__ import annotations
@@ -83,6 +83,8 @@ def main() -> int:
 
     conn = _connect(url)
     cur = conn.cursor()
+    # A search_path from the URL options or PGOPTIONS must not decide which ledger we read.
+    cur.execute("SET search_path TO public")
     cur.execute("""CREATE TABLE IF NOT EXISTS schema_migrations (
                      filename text PRIMARY KEY,
                      applied_at timestamptz NOT NULL DEFAULT now())""")
@@ -94,12 +96,13 @@ def main() -> int:
     contents = mg.read_files(pending)       # read once: the bytes checked are the bytes run
     refusal = None
     if contents:
-        # The exemption is decided from the LIVE connection, never from the URL text.
-        if ml.connection_is_local(conn) and not ml.database_has_identity(cur):
+        # The exemption is decided from the LIVE connection and the database itself, never the URL.
+        if (not done and ml.connection_is_local(conn)
+                and not mg.database_has_identity_table(cur)):
             pass
         else:
             try:
-                mg.require_reviewed(contents, mg.reviewed_fingerprints(SCHEMA_DIR))
+                mg.require_reviewed(contents, mg.reviewed_fingerprints())
             except mg.UnreviewedMigration as e:
                 refusal = str(e)
     if args.status:

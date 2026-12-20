@@ -462,7 +462,7 @@ def ledger_report(client: str) -> dict:
     from . import migration_guard as mg
     from . import migration_guard_local as ml
     schema_dir = ml.default_schema_dir()
-    reviewed = mg.reviewed_fingerprints(schema_dir)
+    reviewed = mg.reviewed_fingerprints()
     files = sorted(schema_dir.glob("*.sql"))
     with connect(client) as conn:
         with conn.cursor() as cur:
@@ -650,13 +650,12 @@ def apply_schema(client: str, *, backfill_existing: bool = True) -> dict[str, li
     table (the canonical indicator that 001_identity has been run). This
     avoids re-running idempotent-but-noisy SQL on legacy clients.
 
-    GUARD (schema 126): every pending file must match the reviewed copy (origin/main, or the shipped
-    checksums.txt outside a git checkout), checked before the first statement runs; otherwise
+    GUARD (schema 126): every pending file must match the file of the same name on main (main's
+    checksums.txt over verified HTTPS), checked before the first statement runs; otherwise
     UnreviewedMigration is raised and nothing is applied. Each applied row records the file's
     fingerprint. The bytes that were checked are the bytes that run.
     """
     from . import migration_guard as mg
-    from . import migration_guard_local as ml
     with connect(client) as conn:
         with conn.cursor() as cur:
             cur.execute(_TRACKING_TABLE_SQL)
@@ -684,7 +683,7 @@ def apply_schema(client: str, *, backfill_existing: bool = True) -> dict[str, li
         pending = [f for f in MIGRATIONS if f.name not in already]
         contents = mg.read_files(pending)          # read once: check and run the same bytes
         if contents:
-            mg.require_reviewed(contents, mg.reviewed_fingerprints(ml.default_schema_dir()))
+            mg.require_reviewed(contents, mg.reviewed_fingerprints())
         applied, skipped = [], []
         for sql_file in MIGRATIONS:
             if sql_file.name in already:

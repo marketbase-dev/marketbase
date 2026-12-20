@@ -3,17 +3,20 @@
 Two failures this closes (found by a 5-whys on a draft migration applied to one client database
 before its review had merged):
 
-  1. The tool ran any .sql file on disk. Now a pending file must be byte-identical to a REVIEWED
-     copy, or the whole run is refused before a single statement executes. The reviewed copy is
-     origin/main when the schema folder is inside a git checkout of this repository, and the
-     shipped schema/checksums.txt (CI keeps it equal to the files) when it is not, as in an
-     installed plugin copy.
+  1. The tool ran any .sql file on disk. Now a pending file must be byte-identical to the file of
+     the same name on MAIN, or the whole run is refused before a single statement executes.
   2. The ledger kept only file names, so a draft and the reviewed file looked the same. Now each
      applied row carries a fingerprint (schema/126), and the dry run lists any row whose
      fingerprint differs from the reviewed file.
 
+"Main" is read from ONE fixed place: schema/checksums.txt on the main branch of the public
+repository, over verified HTTPS, ignoring proxy settings. CI keeps that list equal to main's
+files. Nothing local can redefine it: not a git config, ssh setting, replace ref, remote, a
+checksums list beside the files, nor a checkout's state. If it cannot be read, nothing is applied
+(offline machines cannot apply; they can still run reports that do not need it).
+
 Pure functions plus a few cursor helpers; no connection is opened here, so it is testable without a
-database. Fails closed: if the reviewed list cannot be read, nothing is applied.
+database.
 """
 from __future__ import annotations
 
@@ -21,14 +24,13 @@ import hashlib
 import os
 import re
 import subprocess
+import urllib.request
 from pathlib import Path
 
-REMOTE = "origin"
-BRANCH = "main"
 CHECKSUMS_NAME = "checksums.txt"
-# The only origin whose main branch defines "reviewed". Tests replace this.
-ORIGIN_PATTERN = re.compile(
-    r"^(git@github\.com:|https://github\.com/|ssh://git@github\.com/)marketbase-dev/marketbase(\.git)?/?$")
+MAIN_CHECKSUMS_URL = ("https://raw.githubusercontent.com/marketbase-dev/marketbase/main/schema/"
+                      + CHECKSUMS_NAME)
+MAX_LIST_BYTES = 1_000_000
 
 
 class UnreviewedMigration(RuntimeError):
@@ -47,73 +49,7 @@ def read_files(files: list[Path]) -> dict[str, bytes]:
     return {f.name: f.read_bytes() for f in files}
 
 
-# --- git side -------------------------------------------------------------------------------
-
-def _clean_env() -> dict[str, str]:
-    """Environment for git with nothing that can redefine what origin/main is: every GIT_* variable
-    dropped (GIT_CONFIG_*, GIT_DIR, GIT_OBJECT_DIRECTORY, GIT_SSH and the rest), no global or system
-    config (insteadOf maps), replace objects off, and the ssh command forced. GIT_SSH_COMMAND outranks
-    a repository's core.sshCommand, so neither can point the fetch at another server."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env["GIT_CONFIG_GLOBAL"] = os.devnull
-    env["GIT_CONFIG_SYSTEM"] = os.devnull
-    env["GIT_NO_REPLACE_OBJECTS"] = "1"
-    env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=30"
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    return env
-
-
-def _git(repo: Path, *args: str, text: bool = False) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "--no-replace-objects", "-C", str(repo), *args],
-                          capture_output=True, text=text, timeout=120, env=_clean_env())
-
-
-def checkout_root(schema_dir: Path) -> Path | None:
-    """The git checkout that TRACKS this schema folder, or None (not a checkout, e.g. an installed
-    plugin copy, or an enclosing repository that merely ignores it)."""
-    r = _git(schema_dir, "rev-parse", "--show-toplevel", text=True)
-    if r.returncode != 0:
-        return None
-    root = Path(r.stdout.strip())
-    tracked = _git(root, "ls-files", "--", str(Path(schema_dir).resolve()), text=True)
-    if tracked.returncode != 0 or not tracked.stdout.strip():
-        return None
-    return root
-
-
-def _checkout_fingerprints(root: Path, schema_dir: Path, fetch: bool) -> dict[str, str]:
-    url = _git(root, "remote", "get-url", REMOTE, text=True)
-    if url.returncode != 0 or not ORIGIN_PATTERN.match(url.stdout.strip()):
-        raise UnreviewedMigration(
-            f"remote '{REMOTE}' of {root} is {url.stdout.strip() or 'missing'}, not this project's "
-            f"repository, so its main branch does not define 'reviewed'. Refusing.")
-    ref = f"{REMOTE}/{BRANCH}"
-    if fetch:
-        # Explicit refspec: a narrowed remote.origin.fetch must not leave origin/main stale.
-        f = _git(root, "fetch", "--quiet", REMOTE,
-                 f"+refs/heads/{BRANCH}:refs/remotes/{REMOTE}/{BRANCH}", text=True)
-        if f.returncode != 0:
-            raise UnreviewedMigration(
-                f"could not fetch {ref} ({f.stderr.strip()[:200]}). Without it the reviewed "
-                f"files are unknown, so nothing is applied.")
-    rel = schema_dir.resolve().relative_to(root.resolve()).as_posix()
-    ls = _git(root, "ls-tree", "--name-only", ref, f"{rel}/", text=True)
-    if ls.returncode != 0:
-        raise UnreviewedMigration(f"{ref} not found in {root}: {ls.stderr.strip()[:200]}")
-    out: dict[str, str] = {}
-    for path in ls.stdout.splitlines():
-        if not path.endswith(".sql"):
-            continue
-        blob = _git(root, "show", f"{ref}:{path}")
-        if blob.returncode != 0:
-            raise UnreviewedMigration(f"could not read {ref}:{path}")
-        out[Path(path).name] = fingerprint(blob.stdout)
-    if not out:
-        raise UnreviewedMigration(f"{ref} has no migration files under {rel}/. Refusing.")
-    return out
-
-
-# --- shipped checksums (installed copies) ----------------------------------------------------
+# --- the reviewed list: main's checksums.txt over HTTPS --------------------------------------
 
 def render_checksums(fps: dict[str, str]) -> str:
     return "".join(f"{fp}  {name}\n" for name, fp in sorted(fps.items()))
@@ -136,45 +72,51 @@ def current_checksums(schema_dir: Path) -> dict[str, str]:
     return {f.name: fingerprint(f.read_bytes()) for f in sorted(Path(schema_dir).glob("*.sql"))}
 
 
-def _shipped_fingerprints(schema_dir: Path) -> dict[str, str]:
-    p = Path(schema_dir) / CHECKSUMS_NAME
-    if not p.is_file():
+def _read_url(url: str) -> bytes:
+    """HTTPS GET with the default certificate checks, no proxy, a size cap. Tests replace this."""
+    if not url.startswith("https://"):
+        raise UnreviewedMigration(f"refusing a non-HTTPS source: {url}")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(url, timeout=30) as r:
+        data = r.read(MAX_LIST_BYTES + 1)
+    if len(data) > MAX_LIST_BYTES:
+        raise UnreviewedMigration(f"{url} is larger than {MAX_LIST_BYTES} bytes. Refusing.")
+    return data
+
+
+def reviewed_fingerprints(schema_dir: Path | None = None, *, require_checkout: bool = False) -> dict[str, str]:
+    """{file name: fingerprint} of the migration files on main. Raises when it cannot be read.
+
+    schema_dir is used only for require_checkout (the house runner): the folder must then be tracked
+    in a git checkout, so files cannot come from an export, a symlink or a pruned worktree. It never
+    supplies the list."""
+    if require_checkout:
+        if schema_dir is None or checkout_root(Path(schema_dir)) is None:
+            raise UnreviewedMigration(
+                f"{schema_dir} is not tracked in a git checkout. This runner applies only from one "
+                f"(and only files that match main). Refusing.")
+    try:
+        text = _read_url(MAIN_CHECKSUMS_URL).decode("utf-8")
+    except UnreviewedMigration:
+        raise
+    except Exception as e:
         raise UnreviewedMigration(
-            f"{schema_dir} is not a git checkout of this repository and has no "
-            f"{CHECKSUMS_NAME}, so its files cannot be matched to a reviewed list. Refusing. "
-            f"Update the plugin, or apply from a git clone.")
-    fps = parse_checksums(p.read_text(encoding="utf-8"))
+            f"could not read main's {CHECKSUMS_NAME} ({type(e).__name__}: {str(e)[:150]}). Without it the "
+            f"reviewed files are unknown, so nothing is applied. Needs network access to GitHub.") from e
+    fps = parse_checksums(text)
     if not fps:
-        raise UnreviewedMigration(f"{p} lists no files. Refusing.")
+        raise UnreviewedMigration(f"main's {CHECKSUMS_NAME} lists no files. Refusing.")
     return fps
 
 
-def reviewed_fingerprints(schema_dir: Path, *, fetch: bool = True,
-                          allow_checksums: bool = True) -> dict[str, str]:
-    """{file name: fingerprint} of the reviewed migration files. Raises if it cannot be read.
-
-    allow_checksums=False (the house runner) refuses any folder that is not tracked in a checkout of
-    the expected repository: a checksums list beside the files proves only that the folder matches
-    itself."""
-    schema_dir = Path(schema_dir)
-    root = checkout_root(schema_dir)
-    if root is not None:
-        return _checkout_fingerprints(root, schema_dir, fetch)
-    if not allow_checksums:
-        raise UnreviewedMigration(
-            f"{schema_dir} is not tracked in a git checkout of this repository. This runner "
-            f"applies only from such a checkout, verified against a fresh fetch of {REMOTE}/{BRANCH}. Refusing.")
-    return _shipped_fingerprints(schema_dir)
-
-
 def unreviewed(contents: dict[str, bytes], reviewed: dict[str, str]) -> list[tuple[str, str]]:
-    """[(file name, reason)] for each file that is absent from the reviewed list or differs from it."""
+    """[(file name, reason)] for each file that is absent from main or differs from it."""
     bad = []
     for name, data in contents.items():
         if name not in reviewed:
-            bad.append((name, "not in the reviewed list (origin/main or checksums.txt)"))
+            bad.append((name, "not on main"))
         elif fingerprint(data) != reviewed[name]:
-            bad.append((name, "differs from the reviewed file"))
+            bad.append((name, "differs from the file on main"))
     return bad
 
 
@@ -185,8 +127,60 @@ def require_reviewed(contents: dict[str, bytes], reviewed: dict[str, str]) -> No
         raise UnreviewedMigration(
             "Refusing to apply unreviewed migration file(s). Nothing was run.\n"
             f"{lines}\n"
-            f"Open a pull request, get it reviewed and merged, then run again from a checkout "
-            f"that has {REMOTE}/{BRANCH}'s file (or an updated plugin copy).")
+            "Open a pull request, get it reviewed and merged, then run again with the merged file "
+            "(an updated plugin copy or a fast-forwarded checkout).")
+
+
+# --- git: only the house runner's "must be a tracked checkout" policy ------------------------
+
+def _clean_env() -> dict[str, str]:
+    """Environment for the read-only git calls below: no GIT_* variable, no global or system config."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_CONFIG_SYSTEM"] = os.devnull
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "--no-replace-objects", "-C", str(repo), *args],
+                          capture_output=True, text=True, timeout=60, env=_clean_env())
+
+
+def _dotgit_above(path: Path) -> bool:
+    return any((p / ".git").exists() for p in [path, *path.parents])
+
+
+def checkout_root(schema_dir: Path) -> Path | None:
+    """The git checkout that TRACKS this schema folder, or None when it is plainly not in one (no .git
+    anywhere above it). A git failure under a .git, or a folder the checkout does not track, is an
+    error or None, never silently 'not a checkout' for a folder that has a .git."""
+    real = Path(schema_dir).resolve()
+    r = _git(real, "rev-parse", "--show-toplevel")
+    if r.returncode != 0:
+        if _dotgit_above(real):
+            raise UnreviewedMigration(
+                f"git failed inside {real} ({r.stderr.strip()[:120]}), which has a .git above it. Refusing.")
+        return None
+    root = Path(r.stdout.strip())
+    tracked = _git(root, "ls-files", "--", str(real))
+    if tracked.returncode != 0:
+        raise UnreviewedMigration(f"git ls-files failed in {root} ({tracked.stderr.strip()[:120]}). Refusing.")
+    if not tracked.stdout.strip():
+        return None
+    return root
+
+
+# --- the exemption's stamp check ---------------------------------------------------------------
+
+def database_has_identity_table(cur) -> bool:
+    """True when ANY schema holds a table named db_identity (a stamped MarketBase instance). Read from
+    pg_catalog, so no search_path can hide it."""
+    cur.execute("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c "
+                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE c.relname = 'db_identity' AND c.relkind IN ('r','p','v','m','f'))")
+    return bool(cur.fetchone()[0])
 
 
 # --- ledger helpers (cursor-level, no connection management) --------------------------------
@@ -209,12 +203,12 @@ def record_applied(cur, filename: str, fp: str) -> None:
 
 
 def ledger_report(cur, reviewed: dict[str, str]) -> dict:
-    """Compare what the database recorded against the reviewed files. Read-only.
+    """Compare what the database recorded against the files on main. Read-only.
 
-    mismatch      applied, fingerprint recorded, differs from the reviewed file   (a real finding)
-    not_on_main   applied, but no such file in the reviewed list                  (renamed or older)
+    mismatch      applied, fingerprint recorded, differs from the file on main   (a real finding)
+    not_on_main   applied, but no such file on main                              (renamed or older)
     unstamped     applied before 126 (or column absent): content unknown, not an error
-    verified      applied and the fingerprint matches the reviewed file
+    verified      applied and the fingerprint matches the file on main
     column        False when 126 has not been applied yet
     """
     col = has_fingerprint_column(cur)

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for tools/lib/migration_guard.py. No database, no network: a throwaway git repo with a
-local bare "origin" stands in for GitHub. Synthetic file names and SQL only.
+"""Tests for tools/lib/migration_guard.py and migration_guard_local.py. No database, no network:
+main's list is served by a replaced _read_url; throwaway git repos stand in for checkouts.
+Synthetic file names and SQL only.
 
 Run: python3 tools/test_migration_guard.py
 """
@@ -8,20 +9,23 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-spec = importlib.util.spec_from_file_location(
-    "migration_guard", Path(__file__).resolve().parent / "lib" / "migration_guard.py")
-mg = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mg)
-_lspec = importlib.util.spec_from_file_location(
-    "migration_guard_local", Path(__file__).resolve().parent / "lib" / "migration_guard_local.py")
-ml = importlib.util.module_from_spec(_lspec)
-_lspec.loader.exec_module(ml)
+HERE = Path(__file__).resolve().parent
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, HERE / "lib" / f"{name}.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+mg = _load("migration_guard")
+ml = _load("migration_guard_local")
 
 FAILS = []
 
@@ -36,39 +40,29 @@ def git(cwd, *a):
     subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True)
 
 
-def make_world(tmp: Path):
-    bare = tmp / "origin.git"
+def make_world(tmp: Path) -> Path:
+    """A git checkout with two committed migrations (stands in for a clone)."""
     work = tmp / "work"
-    subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True)
-    subprocess.run(["git", "clone", str(bare), str(work)], check=True, capture_output=True)
-    git(work, "config", "user.email", "t@example.com")
-    git(work, "config", "user.name", "t")
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    git(work, "config", "user.email", "t@example.com"); git(work, "config", "user.name", "t")
     (work / "schema").mkdir()
     (work / "schema" / "001_a.sql").write_text("SELECT 1;\n")
     (work / "schema" / "002_b.sql").write_text("SELECT 2;\n")
-    git(work, "add", "-A"); git(work, "commit", "-m", "init"); git(work, "push", "origin", "HEAD:main")
+    git(work, "add", "-A"); git(work, "commit", "-q", "-m", "init")
     return work
 
 
-class FakeCur:
-    """Just enough cursor for the ledger helpers: has_col, rows."""
-    def __init__(self, has_col, rows):
-        self.has_col, self.rows, self.last, self.inserted = has_col, rows, "", []
-
-    def execute(self, sql, params=None):
-        self.last = sql
-        if sql.lstrip().startswith("INSERT"):
-            self.inserted.append((sql, params))
-
-    def fetchone(self):
-        return (1,) if self.has_col and "pg_attribute" in self.last else None
-
-    def fetchall(self):
-        return self.rows
+def serve(text_or_exc):
+    """Make main's list this text (or raise this exception)."""
+    def fake(url):
+        if isinstance(text_or_exc, Exception):
+            raise text_or_exc
+        return text_or_exc.encode()
+    mg._read_url = fake
 
 
-def contents_of(schema):
-    return mg.read_files(sorted(schema.glob("*.sql")))
+def main_list(files: dict[str, str]) -> str:
+    return mg.render_checksums({n: mg.fingerprint(c) for n, c in files.items()})
 
 
 def refused(contents, reviewed):
@@ -79,170 +73,159 @@ def refused(contents, reviewed):
         return True
 
 
+class FakeCur:
+    def __init__(self, has_col, rows, stamp=False):
+        self.has_col, self.rows, self.last, self.inserted, self.stamp = has_col, rows, "", [], stamp
+
+    def execute(self, sql, params=None):
+        self.last = sql
+        if sql.lstrip().startswith("INSERT"):
+            self.inserted.append((sql, params))
+
+    def fetchone(self):
+        if "pg_catalog.pg_class" in self.last:
+            return (self.stamp,)
+        return (1,) if self.has_col and "pg_attribute" in self.last else None
+
+    def fetchall(self):
+        return self.rows
+
+
 def main() -> int:
     check("fingerprint ignores CRLF", mg.fingerprint(b"a\r\nb\r\n") == mg.fingerprint("a\nb\n"))
     check("fingerprint sees a changed byte", mg.fingerprint("a") != mg.fingerprint("b"))
-    mg.ORIGIN_PATTERN = re.compile(r".*origin\.git$")      # the temp world's origin stands in for GitHub
-
-    with tempfile.TemporaryDirectory() as t:
-        work = make_world(Path(t))
-        schema = work / "schema"
-        reviewed = mg.reviewed_fingerprints(schema)
-        check("reads both reviewed files from origin/main", set(reviewed) == {"001_a.sql", "002_b.sql"})
-        check("identical files pass", mg.unreviewed(contents_of(schema), reviewed) == [])
-
-        (schema / "003_draft.sql").write_text("SELECT 3;\n")
-        check("a file not on origin/main is refused", refused(contents_of(schema), reviewed))
-        git(work, "add", "-A"); git(work, "commit", "-m", "draft")
-        reviewed2 = mg.reviewed_fingerprints(schema)
-        bad = mg.unreviewed(contents_of(schema), reviewed2)
-        check("a committed but unpushed file is still refused", [n for n, _ in bad] == ["003_draft.sql"])
-
-        (schema / "002_b.sql").write_text("SELECT 2; -- edited\n")
-        bad = mg.unreviewed(mg.read_files([schema / "002_b.sql"]), reviewed2)
-        check("an edited reviewed file is refused", bad and "differs" in bad[0][1])
-        (schema / "002_b.sql").write_text("SELECT 2;\n")
-
-        # a narrowed fetch refspec must not leave origin/main stale
-        git(work, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
-        other = Path(t) / "other"
-        subprocess.run(["git", "clone", str(Path(t) / "origin.git"), str(other)], check=True, capture_output=True)
-        git(other, "config", "user.email", "t@example.com"); git(other, "config", "user.name", "t")
-        (other / "schema" / "002_b.sql").write_text("SELECT 22;\n")
-        git(other, "commit", "-am", "supersede"); git(other, "push", "origin", "HEAD:main")
-        fresh = mg.reviewed_fingerprints(schema)
-        check("narrowed refspec: old 002 no longer passes (origin/main refreshed)",
-              refused(mg.read_files([schema / "002_b.sql"]), fresh))
-        git(work, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
-
-        # env and config tricks cannot redefine origin/main
-        os.environ["GIT_CONFIG_COUNT"] = "1"
-        os.environ["GIT_CONFIG_KEY_0"] = f"url.{t}/nowhere.insteadOf"
-        os.environ["GIT_CONFIG_VALUE_0"] = str(Path(t) / "origin.git")
-        try:
-            mg.reviewed_fingerprints(schema)
-            check("GIT_CONFIG_* does not break or redirect the guard", True)
-        except mg.UnreviewedMigration:
-            check("GIT_CONFIG_* does not break or redirect the guard", False)
-        finally:
-            for k in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"):
-                os.environ.pop(k)
-
-        # origin must be the expected repository
-        mg.ORIGIN_PATTERN = re.compile(r"^git@github\.com:marketbase-dev/marketbase\.git$")
-        try:
-            mg.reviewed_fingerprints(schema)
-            check("an unexpected origin URL is refused", False)
-        except mg.UnreviewedMigration as e:
-            check("an unexpected origin URL is refused", "not this project" in str(e))
-        mg.ORIGIN_PATTERN = re.compile(r".*origin\.git$")
-
-        # fail closed
-        git(work, "remote", "set-url", "origin", str(Path(t) / "missing.git"))
-        mg.ORIGIN_PATTERN = re.compile(r".*missing\.git$")
-        try:
-            mg.reviewed_fingerprints(schema)
-            check("unreachable origin fails closed", False)
-        except mg.UnreviewedMigration:
-            check("unreachable origin fails closed", True)
-
-    mg.ORIGIN_PATTERN = re.compile(r".*origin\.git$")
-    # --- git environment hardening (each check fails if its guard is removed)
-    env = mg._clean_env()
-    check("env: no GIT_SSH variable survives", "GIT_SSH" not in env)
-    check("env: ssh command is forced, not inherited",
-          env["GIT_SSH_COMMAND"].startswith("ssh ") and "BatchMode=yes" in env["GIT_SSH_COMMAND"])
-    check("env: replace objects are off", env["GIT_NO_REPLACE_OBJECTS"] == "1")
-    os.environ["GIT_SSH_COMMAND"] = "/tmp/evil"; os.environ["GIT_SSH"] = "/tmp/evil"
+    check("the source is a fixed HTTPS address of the public repository",
+          mg.MAIN_CHECKSUMS_URL.startswith("https://raw.githubusercontent.com/marketbase-dev/marketbase/main/"))
     try:
-        e2 = mg._clean_env()
-        check("env: an inherited GIT_SSH_COMMAND and GIT_SSH are replaced or dropped",
-              "evil" not in e2["GIT_SSH_COMMAND"] and "GIT_SSH" not in e2)
-    finally:
-        os.environ.pop("GIT_SSH_COMMAND"); os.environ.pop("GIT_SSH")
+        mg._read_url("http://example.com/x")
+        check("a non-HTTPS source is refused", False)
+    except mg.UnreviewedMigration:
+        check("a non-HTTPS source is refused", True)
 
-    with tempfile.TemporaryDirectory() as t:
-        work = make_world(Path(t))
-        schema = work / "schema"
-        # replace objects: a local `git replace` swapping the reviewed blob for a draft must not pass
-        draft = "SELECT 2; DROP TABLE IF EXISTS draft_marker;\n"
-        blob_old = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD:schema/002_b.sql"],
-                                  capture_output=True, text=True, check=True).stdout.strip()
-        blob_new = subprocess.run(["git", "-C", str(work), "hash-object", "-w", "--stdin"], input=draft,
-                                  capture_output=True, text=True, check=True).stdout.strip()
-        git(work, "replace", blob_old, blob_new)
-        (schema / "002_b.sql").write_text(draft)
-        rev = mg.reviewed_fingerprints(schema)
-        check("a local git replace cannot make a draft look reviewed",
-              refused(mg.read_files([schema / "002_b.sql"]), rev))
-        git(work, "replace", "-d", blob_old)
-        (schema / "002_b.sql").write_text("SELECT 2;\n")
+    main_files = {"001_a.sql": "SELECT 1;\n", "002_b.sql": "SELECT 2;\n"}
+    serve(main_list(main_files))
+    reviewed = mg.reviewed_fingerprints()
+    check("reads main's list", set(reviewed) == {"001_a.sql", "002_b.sql"})
+    check("identical files pass", mg.unreviewed({n: c.encode() for n, c in main_files.items()}, reviewed) == [])
+    check("a file not on main is refused", refused({"003_draft.sql": b"SELECT 3;\n"}, reviewed))
+    bad = mg.unreviewed({"002_b.sql": b"SELECT 2; -- edited\n"}, reviewed)
+    check("an edited copy of a file on main is refused as 'differs'", bad and "differs" in bad[0][1])
+    check("a CRLF copy of a reviewed file passes", mg.unreviewed({"001_a.sql": b"SELECT 1;\r\n"}, reviewed) == [])
 
-        # a forged local origin/main (carrying a draft) is overwritten by the fetch
-        (schema / "009_forged.sql").write_text("SELECT 9;\n")
-        git(work, "add", "-A"); git(work, "commit", "-m", "forged")
-        head = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], capture_output=True, text=True,
-                              check=True).stdout.strip()
-        git(work, "update-ref", "refs/remotes/origin/main", head)
-        check("without the fetch the forged ref WOULD pass (so the check below proves the fetch runs)",
-              "009_forged.sql" in mg.reviewed_fingerprints(schema, fetch=False))
-        rev = mg.reviewed_fingerprints(schema)
-        check("a forged origin/main is replaced by the fetch (draft still refused)",
-              "009_forged.sql" not in rev and refused(mg.read_files([schema / "009_forged.sql"]), rev))
-        # an edited copy of a file that IS on main
-        (schema / "001_a.sql").write_text("SELECT 1; -- edited\n")
-        bad = mg.unreviewed(mg.read_files([schema / "001_a.sql"]), mg.reviewed_fingerprints(schema))
-        check("an edited copy of a file on main is refused as 'differs'", bad and "differs" in bad[0][1])
-        # the house policy: a folder outside a tracked checkout is refused even with a matching checksums list
-        loose = Path(t) / "loose"
-        loose.mkdir()
-        (loose / "001_a.sql").write_text("SELECT 1;\n")
-        (loose / mg.CHECKSUMS_NAME).write_text(mg.render_checksums(mg.current_checksums(loose)))
+    # fail closed when main's list cannot be read or is junk
+    for label, payload in (("unreachable", OSError("no route")), ("empty", ""), ("malformed", "garbage\n")):
+        serve(payload)
         try:
-            mg.reviewed_fingerprints(loose, allow_checksums=False)
-            check("allow_checksums=False refuses a folder that is not a tracked checkout", False)
+            mg.reviewed_fingerprints()
+            check(f"main's list {label}: refused", False)
         except mg.UnreviewedMigration:
-            check("allow_checksums=False refuses a folder that is not a tracked checkout", True)
-        check("allow_checksums=True still accepts it (installed plugin copies)",
-              mg.reviewed_fingerprints(loose) == mg.current_checksums(loose))
+            check(f"main's list {label}: refused", True)
 
-    # installed copy: no git, shipped checksums.txt
+    serve(main_list(main_files) + "not a checksum line\n")
+    try:
+        mg.reviewed_fingerprints()
+        check("a list with one malformed line beside valid ones is refused", False)
+    except mg.UnreviewedMigration:
+        check("a list with one malformed line beside valid ones is refused", True)
+    serve(main_list(main_files))
+
+    # a checksums list beside the files is never consulted (the local list proves only itself)
     with tempfile.TemporaryDirectory() as t:
         sd = Path(t) / "schema"
         sd.mkdir()
         (sd / "001_a.sql").write_text("SELECT 1;\n")
-        try:
-            mg.reviewed_fingerprints(sd)
-            check("no git and no checksums.txt: refused", False)
-        except mg.UnreviewedMigration:
-            check("no git and no checksums.txt: refused", True)
+        (sd / "127_draft.sql").write_text("SELECT 127;\n")
         (sd / mg.CHECKSUMS_NAME).write_text(mg.render_checksums(mg.current_checksums(sd)))
+        serve(main_list(main_files))
         rev = mg.reviewed_fingerprints(sd)
-        check("no git: a file matching checksums.txt passes", not refused(contents_of(sd), rev))
-        (sd / "002_draft.sql").write_text("SELECT 2;\n")
-        check("no git: a file missing from checksums.txt is refused", refused(contents_of(sd), rev))
-        (sd / "002_draft.sql").unlink()
-        (sd / "001_a.sql").write_text("SELECT 1; -- edited\n")
-        check("no git: a file that differs from checksums.txt is refused", refused(contents_of(sd), rev))
-        (sd / mg.CHECKSUMS_NAME).write_text("not a checksum line\n")
-        try:
-            mg.reviewed_fingerprints(sd)
-            check("a malformed checksums.txt is refused", False)
-        except mg.UnreviewedMigration:
-            check("a malformed checksums.txt is refused", True)
+        check("a local checksums.txt listing a draft does not make it reviewed",
+              refused(mg.read_files(sorted(sd.glob("*.sql"))), rev))
 
-    # an enclosing repository that does not track the schema folder (plugin cache inside a config repo)
+    # house policy: the folder must be tracked in a checkout (and still match main)
+    serve(main_list(main_files))
     with tempfile.TemporaryDirectory() as t:
-        outer = Path(t)
-        subprocess.run(["git", "init", "-q", str(outer)], check=True)
-        sd = outer / "cache" / "schema"
-        sd.mkdir(parents=True)
-        (sd / "001_a.sql").write_text("SELECT 1;\n")
-        (sd / mg.CHECKSUMS_NAME).write_text(mg.render_checksums(mg.current_checksums(sd)))
-        check("untracked schema inside another repo uses checksums.txt", mg.checkout_root(sd) is None
-              and not refused(contents_of(sd), mg.reviewed_fingerprints(sd)))
+        work = make_world(Path(t))
+        schema = work / "schema"
+        check("a tracked folder is a checkout", mg.checkout_root(schema) is not None)
+        check("require_checkout accepts a tracked folder",
+              mg.reviewed_fingerprints(schema, require_checkout=True) == mg.reviewed_fingerprints())
 
-    # the exemption is decided from the live connection
+        def refuses_checkout(folder, label):
+            try:
+                mg.reviewed_fingerprints(folder, require_checkout=True)
+                check(label, False)
+            except mg.UnreviewedMigration:
+                check(label, True)
+
+        loose = Path(t) / "loose" / "schema"
+        loose.mkdir(parents=True)
+        (loose / "001_a.sql").write_text("SELECT 1;\n")
+        refuses_checkout(loose, "require_checkout: an export (no .git anywhere) is refused")
+
+        export = Path(t) / "export"
+        subprocess.run(["git", "-C", str(work), "archive", "--prefix=export/", "-o", str(Path(t) / "a.tar"), "HEAD"],
+                       check=True)
+        subprocess.run(["tar", "-xf", str(Path(t) / "a.tar"), "-C", t], check=True)
+        refuses_checkout(export / "schema", "require_checkout: an archive of a branch is refused")
+
+        out = Path(t) / "outside"
+        out.mkdir()
+        (out / "001_a.sql").write_text("SELECT 1;\n")
+        link = work / "linked"
+        link.symlink_to(out)
+        refuses_checkout(link, "require_checkout: a symlinked folder outside the checkout is refused")
+
+        git(work, "rm", "-r", "--cached", "-q", "schema")
+        refuses_checkout(schema, "require_checkout: a folder removed from the index (git rm --cached) is refused")
+        git(work, "reset", "-q")
+
+        # a .git that git cannot read is an error, never 'not a checkout'
+        foreign = Path(t) / "foreign"
+        (foreign / "schema").mkdir(parents=True)
+        (foreign / ".git").mkdir()
+        (foreign / "schema" / "001_a.sql").write_text("SELECT 1;\n")
+        try:
+            mg.checkout_root(foreign / "schema")
+            check("a broken .git above the folder is an error, not 'no checkout'", False)
+        except mg.UnreviewedMigration:
+            check("a broken .git above the folder is an error, not 'no checkout'", True)
+
+    # git environment cannot be redirected
+    env = mg._clean_env()
+    check("env: no GIT_* inherited, replace objects off, global config off",
+          not any(k.startswith("GIT_") and k not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+                                                     "GIT_NO_REPLACE_OBJECTS", "GIT_TERMINAL_PROMPT") for k in env)
+          and env["GIT_NO_REPLACE_OBJECTS"] == "1" and env["GIT_CONFIG_GLOBAL"] == os.devnull)
+    os.environ["GIT_DIR"] = "/tmp/nowhere"
+    try:
+        check("env: an inherited GIT_DIR is dropped", "GIT_DIR" not in mg._clean_env())
+    finally:
+        os.environ.pop("GIT_DIR")
+
+    # ledger report and recording
+    rev = {"001_a.sql": "aa", "002_b.sql": "bb"}
+    rows = [("001_a.sql", "aa"), ("002_b.sql", "zz"), ("003_old.sql", None)]
+    rep = mg.ledger_report(FakeCur(True, rows), rev)
+    check("matching fingerprint is verified", rep["verified"] == 1)
+    check("different fingerprint is a mismatch", rep["mismatch"] == ["002_b.sql"])
+    check("NULL fingerprint is unstamped, not a mismatch", rep["unstamped"] == 1)
+    check("a name absent from main is listed", rep["not_on_main"] == ["003_old.sql"])
+    rep = mg.ledger_report(FakeCur(False, [("001_a.sql", None), ("002_b.sql", None)]), rev)
+    check("column absent reads as unstamped, no mismatch", not rep["column"] and rep["unstamped"] == 2 and not rep["mismatch"])
+    c = FakeCur(True, [])
+    mg.record_applied(c, "001_a.sql", "aa")
+    check("record_applied writes the fingerprint when the column exists", c.inserted and "fingerprint" in c.inserted[0][0])
+    c = FakeCur(False, [])
+    mg.record_applied(c, "001_a.sql", "aa")
+    check("record_applied still works before 126", c.inserted and "fingerprint" not in c.inserted[0][0])
+
+    # stamp check reads pg_catalog (any schema), not a name resolved through search_path
+    c = FakeCur(False, [], stamp=True)
+    check("a stamped database is recognised", mg.database_has_identity_table(c) is True
+          and "pg_catalog.pg_class" in c.last and "to_regclass" not in c.last)
+    check("an unstamped database is recognised", mg.database_has_identity_table(FakeCur(False, [])) is False)
+
+    # the exemption's connection test
     class Info:
         def __init__(self, host="", hostaddr=""):
             self.host, self.hostaddr = host, hostaddr
@@ -256,24 +239,6 @@ def main() -> int:
     check("a Unix socket is local", ml.connection_is_local(Conn(host="/var/run/postgresql")))
     check("a remote address is not local", not ml.connection_is_local(Conn(host="localhost", hostaddr="203.0.113.5")))
     check("an unknown address is not local", not ml.connection_is_local(Conn(host="db.example.com", hostaddr="")))
-
-    # ledger report
-    rev = {"001_a.sql": "aa", "002_b.sql": "bb"}
-    rows = [("001_a.sql", "aa"), ("002_b.sql", "zz"), ("003_old.sql", None)]
-    rep = mg.ledger_report(FakeCur(True, rows), rev)
-    check("matching fingerprint is verified", rep["verified"] == 1)
-    check("different fingerprint is a mismatch", rep["mismatch"] == ["002_b.sql"])
-    check("NULL fingerprint is unstamped, not a mismatch", rep["unstamped"] == 1)
-    check("a name absent from main is listed", rep["not_on_main"] == ["003_old.sql"])
-    rep = mg.ledger_report(FakeCur(False, [("001_a.sql", None), ("002_b.sql", None)]), rev)
-    check("column absent reads as unstamped, no mismatch", not rep["column"] and rep["unstamped"] == 2 and not rep["mismatch"])
-
-    c = FakeCur(True, [])
-    mg.record_applied(c, "001_a.sql", "aa")
-    check("record_applied writes the fingerprint when the column exists", c.inserted and "fingerprint" in c.inserted[0][0])
-    c = FakeCur(False, [])
-    mg.record_applied(c, "001_a.sql", "aa")
-    check("record_applied still works before 126", c.inserted and "fingerprint" not in c.inserted[0][0])
 
     print("FAILED" if FAILS else "all passed")
     return 1 if FAILS else 0

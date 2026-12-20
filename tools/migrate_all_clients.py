@@ -8,7 +8,8 @@ Instances come from lib.discover_instances() (every scope whose Infisical projec
 MARKETBASE_DB_CONNSTRING). No env file is read. Finding none is a failure, never "all done".
 
 Usage:
-  python3 migrate_all_clients.py --dry-run  # report only; exits 1 on a refusal, a MISMATCH or a failure
+  python3 migrate_all_clients.py --dry-run  # report only; exits 1 on a refusal, a MISMATCH, an applied file that is not on main
+                                    (unless listed with a reason in migration_ledger_allowlist.txt) or a failure
 
 A real apply is `tools/apply_schema.py --instance <name>` here. This repository's lib.apply_schema()
 reads tools/schema, which does not exist, so it applies nothing; the house runner (the private-skills
@@ -23,6 +24,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lib import discover_instances, ledger_report
+
+
+ALLOWLIST_PATH = Path(__file__).resolve().parent / "migration_ledger_allowlist.txt"
+
+
+def load_allowlist(path: Path = ALLOWLIST_PATH) -> dict[str, str]:
+    """{file name: reason}. A line without a reason is ignored: no entry without a one-line why."""
+    out: dict[str, str] = {}
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "  " in line:
+                name, reason = line.split("  ", 1)
+                if reason.strip():
+                    out[name.strip()] = reason.strip()
+    return out
 
 
 def discover_clients() -> list[str]:
@@ -51,6 +68,7 @@ def main() -> int:
     print(f"Found {len(clients)} client(s): {', '.join(clients)}")
     print()
     bad = False
+    allowed = load_allowlist()
     for client in clients:
         print(f"→ {client}")
         try:
@@ -70,6 +88,13 @@ def main() -> int:
             for name in rep["mismatch"]:
                 print(f"  ✗ MISMATCH {name}: the database ran a different file than the reviewed one")
                 bad = True
+            for name in rep["not_on_main"]:
+                if name in allowed:
+                    print(f"  ~ not on main, allowed: {name} ({allowed[name]})")
+                else:
+                    print(f"  ✗ NOT ON MAIN {name}: recorded as applied, no such file on main "
+                          f"(not on the reviewed allowlist)")
+                    bad = True
         except Exception as e:
             bad = True
             print(f"  ✗ FAILED: {e}")

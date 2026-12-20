@@ -19,15 +19,18 @@ schema and the same skill set. Two rules follow:
    skills. Each new migration raises the cost of every future change.
 
 2. **Only reviewed files reach a database (126).** The migration tool (`lib.apply_schema`,
-   `tools/apply_schema.py`, the house runner) refuses any pending file that is not byte-identical to the
-   reviewed copy, before the first statement runs. Reviewed means the same file on `origin/main` when the
-   schema folder is a git checkout of this repository (a failed fetch also refuses), and the same fingerprint
-   in `schema/checksums.txt` when it is not, as in an installed plugin copy (CI keeps that file equal to the
-   files; regenerate it with `python3 scripts/schema_checksums.py --write` in any pull request that adds or edits
-   a migration). There is no override flag. The one exemption is a database on this machine (the live connection
-   is a Unix socket or loopback) that carries no instance identity stamp, which is CI's throwaway database.
-   Each applied row records the file's fingerprint in `schema_migrations.fingerprint`, and the dry run lists any
-   row whose fingerprint differs from the reviewed file (rows from before 126 carry none: their content was never
+   `tools/apply_schema.py`, the house runner) refuses any pending file that is not byte-identical to the file of
+   the same name on **main**, before the first statement runs. Main's list is read from one fixed place:
+   `schema/checksums.txt` on the main branch of the public repository, over verified HTTPS (no proxy). CI keeps
+   that list equal to main's files; regenerate it with `python3 scripts/schema_checksums.py --write` in any pull
+   request that adds or edits a migration. Nothing local can redefine "reviewed": not a git config, an ssh
+   setting, a remote, a checksums list beside the files, or the state of a checkout. If the list cannot be read
+   (offline, GitHub unreachable) nothing is applied, so applying needs network access to GitHub, from a clone or
+   an installed plugin copy alike. There is no override flag. The one exemption is a database on this machine
+   (the live connection is a Unix socket or loopback) with no `db_identity` table in any schema and an empty
+   ledger before the run: CI's fresh database. Each applied row records the file's fingerprint in
+   `schema_migrations.fingerprint`, and the dry run lists any row whose fingerprint differs from main's file, and
+   any applied row that is not on main (rows from before 126 carry no fingerprint: their content was never
    recorded). `apply_schema.py --status` only reports a refusal and still exits 0. Never hand-run a schema file
    through `connect()` or point the tool at another folder to get past this.
 
