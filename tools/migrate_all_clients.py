@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """marketbase-migrate-all-clients
 
-Propagates schema migrations to every client's MarketBase in one shot. Iterates
-over discovered ~/.env.<ClientName> files and runs apply_schema() on each.
+Reports, for every MarketBase instance, which migrations are pending and whether the ledger of
+applied files agrees with the REVIEWED files (schema 126 fingerprints).
 
-Safe to re-run — apply_schema() skips already-applied migrations via the
-schema_migrations tracking table.
+Instances come from lib.discover_instances() (every scope whose Infisical project holds
+MARKETBASE_DB_CONNSTRING). No env file is read. Finding none is a failure, never "all done".
 
 Usage:
-  python3 migrate_all_clients.py            # apply to all clients
-  python3 migrate_all_clients.py --dry-run  # show what would happen, don't write
+  python3 migrate_all_clients.py --dry-run  # report only; exits 1 on a refusal, a MISMATCH, an applied file that is not on main
+                                    (unless listed with a reason in migration_ledger_allowlist.txt) or a failure
+
+A real apply is `tools/apply_schema.py --instance <name>` here. This repository's lib.apply_schema()
+reads tools/schema, which does not exist, so it applies nothing; the house runner (the private-skills
+copy of this tool) has its own wiring. Run without --dry-run exits 2 rather than reporting a no-op
+as success.
 """
 from __future__ import annotations
 
@@ -18,59 +23,83 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lib import apply_schema, applied_migrations, MIGRATIONS
+from lib import discover_instances, ledger_report
+
+
+ALLOWLIST_PATH = Path(__file__).resolve().parent / "migration_ledger_allowlist.txt"
+
+
+def load_allowlist(path: Path = ALLOWLIST_PATH) -> dict[str, str]:
+    """{file name: reason}. A line without a reason is ignored: no entry without a one-line why."""
+    out: dict[str, str] = {}
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "  " in line:
+                name, reason = line.split("  ", 1)
+                if reason.strip():
+                    out[name.strip()] = reason.strip()
+    return out
 
 
 def discover_clients() -> list[str]:
-    names = []
-    for p in sorted(Path.home().glob(".env.*")):
-        name = p.name[len(".env."):]
-        if not name or name.startswith(".") or name.endswith(".bak"):
-            continue
-        names.append(name)
-    return names
+    return discover_instances()
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Propagate schema migrations to every client MarketBase.")
-    parser.add_argument("--dry-run", action="store_true",
-                        help="Report what would be applied, but do not write.")
+    parser = argparse.ArgumentParser(description="Report pending and unreviewed migrations for every MarketBase instance.")
+    parser.add_argument("--dry-run", action="store_true", help="Report only (required; see the module docstring).")
     args = parser.parse_args()
 
-    clients = discover_clients()
+    if not args.dry_run:
+        print("STOPPED, nothing migrated: this copy only reports. Apply with "
+              "tools/apply_schema.py --instance <name>, or the house runner.", file=sys.stderr)
+        return 2
+
+    try:
+        clients = discover_clients()
+    except Exception as e:
+        print(f"STOPPED, nothing checked: could not list instances: {e}", file=sys.stderr)
+        return 2
     if not clients:
-        print("No clients found.")
-        return 0
+        print("STOPPED, nothing checked: no MarketBase instances were found.", file=sys.stderr)
+        return 1
 
     print(f"Found {len(clients)} client(s): {', '.join(clients)}")
-    print(f"Latest migration: {MIGRATIONS[-1].name}")
     print()
-
-    any_failed = False
+    bad = False
+    allowed = load_allowlist()
     for client in clients:
         print(f"→ {client}")
         try:
-            if args.dry_run:
-                already = applied_migrations(client)
-                to_apply = [m.name for m in MIGRATIONS if m.name not in already]
-                if to_apply:
-                    print(f"  would apply: {', '.join(to_apply)}")
-                else:
-                    print(f"  ✓ up to date ({len(already)} migrations applied)")
+            rep = ledger_report(client)
+            if rep["pending"]:
+                print(f"  would apply: {', '.join(rep['pending'])}")
             else:
-                result = apply_schema(client)
-                if result["applied"]:
-                    for fn in result["applied"]:
-                        print(f"  ✓ applied  {fn}")
+                print(f"  ✓ up to date (latest {rep['latest']})")
+            for name, why in rep["unreviewed_pending"]:
+                print(f"  ✗ WOULD REFUSE {name}: {why}")
+                bad = True
+            if not rep["column"]:
+                print("  ledger: no fingerprint column yet (schema 126 pending); content of applied files unverified")
+            else:
+                print(f"  ledger: {rep['verified']} verified, {rep['unstamped']} applied before 126 "
+                      f"(content unknown), {len(rep['mismatch'])} MISMATCH")
+            for name in rep["mismatch"]:
+                print(f"  ✗ MISMATCH {name}: the database ran a different file than the reviewed one")
+                bad = True
+            for name in rep["not_on_main"]:
+                if name in allowed:
+                    print(f"  ~ not on main, allowed: {name} ({allowed[name]})")
                 else:
-                    print(f"  ✓ up to date ({len(result['skipped'])} migrations skipped)")
+                    print(f"  ✗ NOT ON MAIN {name}: recorded as applied, no such file on main "
+                          f"(not on the reviewed allowlist)")
+                    bad = True
         except Exception as e:
-            any_failed = True
+            bad = True
             print(f"  ✗ FAILED: {e}")
-            print(f"     → continuing with remaining clients; re-run after investigating")
         print()
-
-    return 1 if any_failed else 0
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":

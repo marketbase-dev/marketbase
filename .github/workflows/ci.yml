@@ -129,6 +129,20 @@ jobs:
       - name: LinkedIn archive importer parses archives
         run: python3 tools/test_import_linkedin_archive.py
 
+      - name: Migration guard refuses unreviewed files and reads the ledger
+        run: python3 tools/test_migration_guard.py
+
+      - name: Migration guard reads main's list only from GitHub itself (local TLS, proxy, redirect servers)
+        run: python3 tools/test_migration_guard_fetch.py
+
+      - name: Migration entry points refuse unreviewed files (fake connections)
+        run: |
+          pip install --quiet "psycopg[binary]"
+          python3 tools/test_migration_entry_points.py
+
+      - name: Shipped checksums equal the schema files
+        run: python3 scripts/schema_checksums.py --check
+
       - name: Pre-submit placeholder filter
         run: python3 scripts/test_presubmit_layer3.py
 
@@ -254,6 +268,12 @@ jobs:
         run: |
           export MARKETBASE_URL="postgresql://postgres:postgres@localhost:5432/postgres"
           python3 scripts/check_company_relationship_conversion.py
+
+      # 126: the ledger gains a fingerprint column; one transaction, rolled back, on a temporary ledger.
+      - name: Ledger fingerprint column behaves (126)
+        run: |
+          export MARKETBASE_URL="postgresql://postgres:postgres@localhost:5432/postgres"
+          python3 scripts/check_migration_guard.py --probe-empty
 
       - name: Lead merge re-points, refuses, deletes nothing (080)
         run: |

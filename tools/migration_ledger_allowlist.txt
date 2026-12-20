@@ -1,0 +1,4 @@
+# Migrations a client database recorded as applied that are NOT on marketbase origin/main, and are
+# accepted as historical. One per line: <file name><two spaces><one-line reason>. Reviewed in a pull
+# request; never built from a guess. The dry run reports every other such file and exits 1.
+# (empty until the owner has ruled on each listed case)
