@@ -166,9 +166,9 @@ def main() -> int:
         rc, out = go("postgresql://u:p@db.example.com/x", d)
         check("apply_schema.py refuses a remote database (exit 1, draft not run)", rc == 1 and not d.ran(DRAFT))
 
-        host, addr = libpq_view("postgresql://u:p@localhost/x?host=db.example.com")
+        host, addr = libpq_view("postgresql://u:p@localhost:5432/x?host=db.example.com")
         d = Db(host=host, hostaddr=addr)
-        rc, out = go("postgresql://u:p@localhost/x?host=db.example.com", d)
+        rc, out = go("postgresql://u:p@localhost:5432/x?host=db.example.com", d)
         check("apply_schema.py refuses the ?host= form", rc == 1 and not d.ran(DRAFT))
 
         host, addr = libpq_view("postgresql://u:p@127.0.0.1/x?hostaddr=203.0.113.5")
@@ -178,18 +178,18 @@ def main() -> int:
 
         env = {"PGHOSTADDR": "203.0.113.5"}
         os.environ["PGHOSTADDR"] = "203.0.113.5"
-        host, addr = libpq_view("postgresql://u:p@localhost/x")
+        host, addr = libpq_view("postgresql://u:p@localhost:5432/x")
         os.environ.pop("PGHOSTADDR")
         d = Db(host=host, hostaddr=addr)
-        rc, out = go("postgresql://u:p@localhost/x", d, env=env)
+        rc, out = go("postgresql://u:p@localhost:5432/x", d, env=env)
         check("apply_schema.py refuses when PGHOSTADDR redirects a localhost URL", rc == 1 and not d.ran(DRAFT))
 
         d = Db(identity_rows=1)
-        rc, out = go("postgresql://u:p@localhost/x", d)
+        rc, out = go("postgresql://u:p@localhost:5432/x", d)
         check("apply_schema.py refuses a stamped instance even on loopback (tunnel)", rc == 1 and not d.ran(DRAFT))
 
         d = Db()
-        rc, out = go("postgresql://u:p@localhost/x", d)
+        rc, out = go("postgresql://u:p@localhost:5432/x", d)
         check("apply_schema.py lets CI's own loopback database take a draft", rc == 0 and d.ran(DRAFT))
 
         d = Db(host="/var/run/postgresql", hostaddr="")
