@@ -1,5 +1,10 @@
 # Migrations a client database recorded as applied that are NOT on marketbase origin/main, and are
 # accepted as historical. One per line: <file name><two spaces><one-line reason>. Reviewed in a pull
 # request; never built from a guess. The dry run reports every other such file and exits 1.
-# 2026-12-20: 104 only, ruled by the owner; the other applied-but-not-on-main files are still being traced.
+# 2026-12-20: owner-ruled: 104, 012, 039, 040, 041, 051.
 104_competitor_research_and_unipile_accounts_policy.sql  renumbered to 106 (commit 98da3f5), same reviewed change
+012_qualification_view_tiebreaker.sql  same SQL as main's 013_qualification_view_tiebreaker.sql (only the first comment differs), renumbered on import
+039_source_type_competitor_customer_research.sql  same SQL as main's 046_source_type_competitor_customer_research.sql (comments differ)
+040_source_type_sf_campaign_member.sql  old toolkit file, never ported on purpose; it registered the source type sf_campaign_member (members of a CRM campaign)
+041_crm_opportunities.sql  old toolkit file, never ported; it created crm_opportunities and crm_opportunity_contacts, later adopted by main's 074 and 076
+051_source_type_parallel_web_search.sql  applied 2026-09-23, file never committed: registered source type parallel_web_search; same text as main's 054_source_type_parallel_web_search.sql, applied 2026-10-08; the source_types row checksum matches on all 7 instances
