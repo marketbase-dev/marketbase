@@ -51,7 +51,7 @@ INSERT INTO vendor_approval (api, endpoint, allowed, rationale, approved_by, app
   ('icypeas', '/api/find-people/count', true, 'Free count call (no credits). The only Icypeas use allowed (decisions inbox card n-icypeas-rca-1222, 2026-12-22).', 'owner', '2026-12-22'),
   ('icypeas', '/api/a/actions/subscription-information', true, 'Free account read.', 'owner', '2026-12-22'),
   ('icypeas', '/api/find-people', false, 'Paid people search (0.02 credit a person). Refused: people lookups use Up2Data (decisions inbox card n-icypeas-rca-1222, 2026-12-22).', 'owner', '2026-12-22'),
-  ('deepline', '*', false, 'Needs the owner''s yes for the exact use (rule of 2026-12-05). Earlier free-allowance uses (2026-12-06 seller counts, 2026-12-07 tip scorer) are withdrawn until he says yes again.', 'owner', '2026-12-22'),
+  ('deepline', '*', false, 'Not allowed without the owner''s yes per use (rule of 2026-12-05); the 2026-12-07 tip-scorer exception status is unconfirmed.', 'owner', '2026-12-22'),
   ('blitz', '*', false, 'Capped until 2027-01-05 and needs the owner''s yes for the exact use (rule of 2026-12-05; found 2026-12-22: 682 unapproved Blitz searches).', 'owner', '2026-12-22'),
   ('parallel', '*', false, 'Paid web research; needs the owner''s yes for the exact use (rule of 2026-12-05).', 'owner', '2026-12-22'),
   ('apollo', '*', false, 'Needs the owner''s yes for the exact use (rule of 2026-12-05).', 'owner', '2026-12-22'),
