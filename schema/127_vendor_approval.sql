@@ -64,10 +64,27 @@ INSERT INTO vendor_approval (api, endpoint, allowed, rationale, approved_by, app
   ('sessionize', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
   ('mac_contacts', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
   ('google_people', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
-  ('claude_plan', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
   ('census', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
   ('ats', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
-  ('ats_public', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22')
+  ('ats_public', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
+  ('closely', '*', true, 'Own Closely subscription; no per-call cost.', 'owner', '2026-12-23'),
+  ('unipile-gmail', '*', true, 'Own Unipile subscription (own mailbox); no per-call cost.', 'owner', '2026-12-23'),
+  ('luma', '*', true, 'Own Luma account, free.', 'owner', '2026-12-23'),
+  ('salesforce', '*', true, 'Own CRM access; no per-call cost.', 'owner', '2026-12-23'),
+  ('salesforce_soql', '*', true, 'Own CRM access through the workspace; no per-call cost.', 'owner', '2026-12-23'),
+  ('claude-cli', '*', true, 'Claude Code CLI signed in with the claude.ai subscription (checked 2026-12-23: authMethod claude.ai); not metered.', 'owner', '2026-12-23'),
+  ('claude-reader', '*', true, 'Claude Code CLI on the subscription, same as claude-cli; not metered.', 'owner', '2026-12-23'),
+  ('claude_plan', '*', true, 'Claude Code CLI on the subscription (''plan'' engine, API key stripped); not metered.', 'owner', '2026-12-23'),
+  ('codex-cli', '*', true, 'Codex CLI signed in with ChatGPT (checked 2026-12-23: ''Logged in using ChatGPT''); not metered.', 'owner', '2026-12-23'),
+  ('agy-cli', '*', true, 'Antigravity CLI on the owner''s Google account quota, not an API key; not metered.', 'owner', '2026-12-23'),
+  ('openai', '*', false, 'Billed per call through an API key; only the subscription CLIs are allowed (answer of 2026-12-23).', 'owner', '2026-12-23'),
+  ('anthropic', '*', false, 'Billed per call through an API key; only the subscription CLI is allowed (answer of 2026-12-23).', 'owner', '2026-12-23'),
+  ('gemini', '*', false, 'Billed through an API key (free tier is capped); only the subscription CLI is allowed (answer of 2026-12-23).', 'owner', '2026-12-23'),
+  ('perplexity', '*', false, 'Billed per call through an API key (answer of 2026-12-23).', 'owner', '2026-12-23'),
+  ('loopster', '*', false, 'Paid research source; needs the owner''s yes for the exact use (answer of 2026-12-23).', 'owner', '2026-12-23'),
+  ('exa', '*', false, 'Paid research source; needs the owner''s yes for the exact use (answer of 2026-12-23).', 'owner', '2026-12-23'),
+  ('aiark', '*', false, 'Paid research source; needs the owner''s yes for the exact use (answer of 2026-12-23).', 'owner', '2026-12-23'),
+  ('grok-cli', '*', false, 'The Grok CLI is not signed in on the agent box (2026-12-23); allow it when it is and billing is checked.', 'owner', '2026-12-23')
 ON CONFLICT (api, endpoint) DO NOTHING;
 
 -- vendor_order: one vendor order per job
