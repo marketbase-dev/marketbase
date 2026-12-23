@@ -170,6 +170,9 @@ jobs:
       - name: Referrer inference parsers
         run: python3 tools/test_infer_referrers.py
 
+      - name: Pair decisions file refusals without rewriting history
+        run: python3 tools/test_pair_decisions.py
+
       - name: Migrations apply cleanly
         run: |
           export MARKETBASE_URL="postgresql://postgres:postgres@localhost:5432/postgres"
