@@ -12,7 +12,10 @@
 --                    own list instead of hard-coding one.
 --
 -- api_cache.cached_call reads vendor_approval before every live call (tools/marketbase/api_cache.py).
--- Rows are loaded by tools/marketbase/vendor_policy.py (seed); this migration only creates the shape.
+-- The first rows are loaded HERE, in the same file as the tables, so applying this migration is one atomic step per
+-- instance: there is never a moment when the tables exist and are empty (which would refuse every live call).
+-- Rows are ON CONFLICT DO NOTHING: a re-run, or a row changed since, is never overwritten. The list below is the
+-- owner's decision of 2026-12-22; later changes are rows in the database, not edits to this file.
 --
 -- Additive and idempotent: two new tables, no existing row touched.
 --
@@ -38,6 +41,42 @@ CREATE TABLE IF NOT EXISTS vendor_order (
     note         text,
     PRIMARY KEY (job, rank)
 );
+
+-- vendor_approval: live-call approvals
+INSERT INTO vendor_approval (api, endpoint, allowed, rationale, approved_by, approved_on) VALUES
+  ('up2data', '*', true, 'People, company and post lookups. Replaces saleleads and Fresh (the owner 2026-12-07); chosen again as the only people source on 2026-12-22 (decisions inbox card n-icypeas-rca-1222).', 'owner', '2026-12-22'),
+  ('saleleads', '*', true, 'RapidAPI subscription, paid until the 2026-12-29 billing; from 2026-12-30 the sunset guard refuses live calls (the owner 2026-12-05, 2026-12-07).', 'owner', '2026-12-07'),
+  ('fresh', '*', true, 'RapidAPI subscription, same as saleleads (the owner 2026-12-05, 2026-12-07).', 'owner', '2026-12-07'),
+  ('fresh-linkedin-profile-data', '*', true, 'Same RapidAPI subscription as fresh.', 'owner', '2026-12-07'),
+  ('icypeas', '/api/find-people/count', true, 'Free count call (no credits). The only Icypeas use allowed (decisions inbox card n-icypeas-rca-1222, 2026-12-22).', 'owner', '2026-12-22'),
+  ('icypeas', '/api/a/actions/subscription-information', true, 'Free account read.', 'owner', '2026-12-22'),
+  ('icypeas', '/api/find-people', false, 'Paid people search (0.02 credit a person). Refused: people lookups use Up2Data (decisions inbox card n-icypeas-rca-1222, 2026-12-22).', 'owner', '2026-12-22'),
+  ('deepline', '*', false, 'Needs the owner''s yes for the exact use (rule of 2026-12-05). Earlier free-allowance uses (2026-12-06 seller counts, 2026-12-07 tip scorer) are withdrawn until he says yes again.', 'owner', '2026-12-22'),
+  ('blitz', '*', false, 'Capped until 2027-01-05 and needs the owner''s yes for the exact use (rule of 2026-12-05; found 2026-12-22: 682 unapproved Blitz searches).', 'owner', '2026-12-22'),
+  ('parallel', '*', false, 'Paid web research; needs the owner''s yes for the exact use (rule of 2026-12-05).', 'owner', '2026-12-22'),
+  ('apollo', '*', false, 'Needs the owner''s yes for the exact use (rule of 2026-12-05).', 'owner', '2026-12-22'),
+  ('moltsets', '*', false, 'Needs the owner''s yes for the exact use (rule of 2026-12-05).', 'owner', '2026-12-22'),
+  ('clay', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
+  ('unipile', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
+  ('http', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
+  ('web', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
+  ('x', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
+  ('sessionize', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
+  ('mac_contacts', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
+  ('google_people', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
+  ('claude_plan', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
+  ('census', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
+  ('ats', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22'),
+  ('ats_public', '*', true, 'Not a paid people-data vendor: own account, own data, or a free public source.', 'owner', '2026-12-22')
+ON CONFLICT (api, endpoint) DO NOTHING;
+
+-- vendor_order: one vendor order per job
+INSERT INTO vendor_order (job, rank, api, endpoint, note) VALUES
+  ('people_search', 1, 'up2data', '/v1/search/people/standard', 'People at a company page, by title. 1 credit per page of 25. The only paid source for people.'),
+  ('company_info', 1, 'up2data', '/v1/companies/enrich', 'Industry and headcount of a company page. 1 credit.'),
+  ('seller_count', 1, 'up2data', '/v1/search/people/standard', 'Seller-titled people at a company page. 1 credit per 25.'),
+  ('people_count_free', 1, 'icypeas', '/api/find-people/count', 'Free count; a second opinion on a function''s size.')
+ON CONFLICT (job, rank) DO NOTHING;
 
 COMMENT ON TABLE vendor_approval IS
   'Live-call approvals per (api, endpoint); endpoint * = whole api. No row = refused. Read by api_cache.cached_call.';
