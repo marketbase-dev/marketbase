@@ -240,11 +240,13 @@ fi
 # agreement: the same decision was once "ignored" in Comp Intel and "removed
 # from monitoring" in MarketBase, and the two could not be told apart. The
 # canonical glossary is ~/.claude/GLOSSARY.md (not here - it names clients
-# elsewhere); scripts/glossary-retired.json is its export, and
-# scripts/check_glossary.py fails any line this change ADDS that uses a retired
-# term. Existing lines stand; a line that must name an old term carries the
-# token glossary-ok. Where the canonical file exists the export is also checked
-# for staleness; in CI it is used as-is.
+# elsewhere); scripts/glossary-retired.json is its export of the rows marked
+# public there (private is the default, so most rows never reach this repo),
+# and scripts/check_glossary.py fails any line this change ADDS that uses a
+# retired term: every row where the canonical file exists, the public rows in
+# CI. Existing lines stand; a line that must name an old term carries the token
+# glossary-ok. Where the canonical file exists the export is also checked for
+# staleness; in CI it is used as-is.
 if [ -f scripts/check_glossary.py ]; then
   if [ "${1:-}" = "--staged" ]; then _gmode="--staged"; else _gmode="--repo"; fi
   if ! python3 scripts/check_glossary.py --self-test >/dev/null \
