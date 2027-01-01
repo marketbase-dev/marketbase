@@ -349,7 +349,7 @@ def mix(r: dict) -> str:
 
 def sample(results: dict, n: int = 20, seed: int = 1, exclude=()) -> list:
     """n people spread across the tiers (about a third each) and, inside each tier, across source mixes (one person
-    per mix before a second of any), a few of them surprising. People in `exclude` (an earlier check) are never
+    per mix before a second of any, the biggest mix first), a few of them surprising. People in `exclude` (an earlier check) are never
     picked. Deterministic per seed."""
     rng = random.Random(seed)
     skip = {str(x) for x in exclude}
@@ -375,6 +375,7 @@ def sample(results: dict, n: int = 20, seed: int = 1, exclude=()) -> list:
                 by_mix[mix(results[i])].append(i)
         mixes = sorted(by_mix)
         rng.shuffle(mixes)
+        mixes.sort(key=lambda m: -len(by_mix[m]))   # the biggest mix first (in the weak tier, usually 'none')
         for m in mixes:
             rng.shuffle(by_mix[m])
         got = 0

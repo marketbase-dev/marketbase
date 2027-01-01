@@ -238,6 +238,8 @@ def test_sample_skips_an_earlier_check_and_spreads_across_mixes():
     picks = R.sample(people, 3, seed=1)
     check({R.mix(people[p]) for p in picks} == {"none", "engagement", "linkedin_dm"},
           f"one of each mix before a second of any: {[R.mix(people[p]) for p in picks]}")
+    picks = R.sample(people, 1, seed=5)
+    check(R.mix(people[picks[0]]) == "none", "the biggest mix of a tier comes first")
 
 
 def test_snapshot_of_merged_records_keeps_the_larger():
