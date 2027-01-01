@@ -91,6 +91,8 @@ def test_parse_connected():
     check(R.parse_connected_on(1776863779000) == "2026-04-22", "epoch milliseconds")
     check(R.parse_connected_on("1776863779000") == "2026-04-22", "epoch milliseconds as text")
     check(R.parse_connected_on("not a date") is None, "garbage is unknown, never an error")
+    check(R.parse_connected_on("2019-04-22T10:00:00Z") == "2019-04-22", "an ISO timestamp")
+    check(R.parse_connected_on("2019-04-22 10:00:00+00") == "2019-04-22", "a Postgres timestamp")
 
 
 def test_marks_are_a_part_not_an_override():
@@ -172,6 +174,12 @@ def test_write_plan():
     remove, insert = R.write_plan(results, active)
     check(sorted(remove) == ["row-p2", "row-p4a", "row-p4b"], f"removals by row id: {remove}")
     check(sorted(i[0] for i in insert) == ["p2", "p3", "p4"], f"inserts by person: {insert}")
+
+
+def test_leavers():
+    active = [("row-a", "p1", "30", "n"), ("row-b", "gone", "12", "n"), ("row-c", "gone2", "5", "n")]
+    check(sorted(R.leavers(["p1", "p2"], active)) == ["row-b", "row-c"],
+          "active rows of people no longer in the network are the ones to retire")
 
 
 def test_invariant():

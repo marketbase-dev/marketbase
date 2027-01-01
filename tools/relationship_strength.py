@@ -14,7 +14,7 @@ Parts (rules rs-1.0, Claude's defaults; not tuned by the operator, so say so whe
   whatsapp      1:1 chats (operator_chats direct): two-way 30, one-way 12; +10 at 20+ messages; +10 last < 12 months
   email         operator_in_touch signal, email channel: two-way 20, one-way 8; +5 at 10+; +5 last < 12 months
   linkedin_dm   lead_conversations / lead_messages: two-way 15, one-way 5; +5 at 10+; +5 last < 12 months
-  meetings      calendar meetings (operator_ties signal) and lead_meetings: 1 15, 2-3 25, 4+ 35; +5 last < 12 months
+  meetings      the operator's calendar meetings (operator_ties signal): 1 15, 2-3 25, 4+ 35; +5 last < 12 months
   events        events attended (luma / partiful guest rows): checked in once 10, twice or more 15; registered only 3
   groups        messaging groups shared with the operator: one of 10 or fewer members 12, under the small-group size 8,
                 only larger groups 2
@@ -28,7 +28,7 @@ Parts (rules rs-1.0, Claude's defaults; not tuned by the operator, so say so whe
                 connector:warm 15, connector:pass_on_exploration 10, connector:cold -15, plus --mark TAG=POINTS;
                 between -15 and 25. A mark is one part of the score; it never sets or overrides it.
   tags          list and event tags named by --tag TAG=POINTS (none by default), cap 15
-  mutuals       shared connections (operator_ties, network:mutual_connections): 20+ 1, 100+ 3, 300+ 5
+  mutuals       shared connections with the operator (operator_ties): 20+ 1, 100+ 3, 300+ 5
   connected     how long connected (the connection list's own date): under 1 year 1, 1+ 2, 2+ 3, 5+ 4, 10+ 5;
                 unknown 1. Everyone in the network has this part, so nobody is left without a number.
   When two records hold the same thing (chats synced now and an older snapshot; likes as touches and as post
@@ -39,8 +39,10 @@ Writes (only with --write; the default is a dry run in a read-only transaction t
   one assertion per person, namespace `network`, key `relationship_strength:<knower lead id>` (schema 112), value =
   the score, notes = JSON {rules, tier, parts, why}, asserted_by relationship_strength@rs-1.0. A person whose score
   and notes are unchanged is left alone; otherwise the active row is soft-removed by id (rowcount asserted) and a new
-  row inserted. Inside the same transaction, before commit, every person in the network must hold exactly one active
-  row under the key, or the run rolls back. Who may see which part is decided by the reading view, not here.
+  row inserted, with the run's inputs and counts as its evidence (one enrichment_calls row, api relationship_strength).
+  A person no longer in the network has their active row soft-removed ("no longer in the network"). Inside the same
+  transaction, before commit, every person in the network must hold exactly one active row under the key and nobody
+  else any, or the run rolls back. Who may see which part is decided by the reading view, not here.
 
   python3 relationship_strength.py --client "Northwind" --knower <lead id> --operator "Ada Operator" \\
       --network-label "Ada Operator 1st-degree connections" --dry-run --sample 20
@@ -212,7 +214,10 @@ def parse_connected_on(v) -> str | None:
     if s.isdigit():
         n = int(s)
         return datetime.fromtimestamp(n / 1000 if n > 10**11 else n, tz=timezone.utc).date().isoformat()
-    for fmt in ("%d %b %Y", "%Y-%m-%d", "%m/%d/%y", "%m/%d/%Y"):
+    if re.match(r"\d{4}-\d{2}-\d{2}", s):                 # ISO date or timestamp
+        d = _d(s)
+        return d.isoformat() if d else None
+    for fmt in ("%d %b %Y", "%m/%d/%y", "%m/%d/%Y"):
         try:
             return datetime.strptime(s[:11].strip(), fmt).date().isoformat()
         except ValueError:
@@ -306,6 +311,12 @@ def write_plan(results: dict, active: list) -> tuple[list, list]:
         remove += [row[0] for row in rows]
         insert.append((lid, value, notes))
     return remove, insert
+
+
+def leavers(people: list, active: list) -> list:
+    """Row ids of active rows under the key whose person is no longer in the network: their score is retired."""
+    keep = set(people)
+    return [row_id for row_id, lid, _, _ in active if lid not in keep]
 
 
 def assert_one_active(people: list, counts: list) -> None:
@@ -467,28 +478,13 @@ def load_facts(cur, knower, operator: str, labels: list, people: list, merged: d
             d["worked_together"] = True
         if isinstance(s.get("shared_connections"), (int, float)):
             d["mutuals"] = max(d.get("mutuals", 0), int(s["shared_connections"]))
-    if _has(cur, "lead_meetings"):
-        cur.execute("""SELECT lead_id, count(*), max(scheduled_at)::date::text FROM lead_meetings
-                        WHERE coalesce(status, '') NOT IN ('cancelled', 'canceled', 'no_show')
-                          AND scheduled_at <= now() GROUP BY 1""")
-        for lid, n, last in cur.fetchall():
-            if (lid := mine(lid)):
-                d = facts.setdefault(lid, {})
-                old_n, old_last = d.get("meetings") or (0, None)
-                d["meetings"] = (old_n + n, max((x for x in (old_last, last) if x), default=None))
-    cur.execute("""SELECT subject_lead_id, value FROM assertions WHERE namespace = 'network'
-                      AND key = 'mutual_connections' AND removed_at IS NULL AND subject_lead_id IS NOT NULL""")
-    for lid, v in cur.fetchall():
-        if (lid := mine(lid)) and str(v or "").isdigit():
-            d = facts.setdefault(lid, {})
-            d["mutuals"] = max(d.get("mutuals", 0), int(v))
 
     # likes and comments, both ways
     names = {"unipile:linkedin_post_reaction": "likes_from_them", "unipile:linkedin_post_comment": "comments_from_them",
              "unipile:linkedin_reaction_made": "likes_from_operator",
              "unipile:linkedin_comment_made": "comments_from_operator"}
-    cur.execute("SELECT lead_id, source, count(*) FROM lead_touches WHERE source = ANY(%s) GROUP BY 1, 2",
-                (list(names),))
+    cur.execute("""SELECT lead_id, source, count(*) FROM lead_touches WHERE source = ANY(%s) AND rep = %s
+                    GROUP BY 1, 2""", (list(names), operator))
     for lid, src, n in cur.fetchall():
         if (lid := mine(lid)):
             add_fact(facts, lid, names[src], n)
@@ -584,7 +580,8 @@ def load_history(cur, knower, facts: dict, want: set, merged: dict) -> None:
         facts.setdefault(lid, {})["has_profile"] = True
 
 
-def compute(cur, knower, operator: str, labels: list, rules: Rules, today: date) -> tuple[list, dict, dict]:
+def compute(cur, knower, operator: str, labels: list, rules: Rules, today: date) -> tuple:
+    """Returns (the knower's live lead id, the people, their results, their facts)."""
     merged = _merged(cur)
     knower = live_id(uuid.UUID(str(knower)), merged)
     people = load_network(cur, labels, merged, knower)
@@ -596,34 +593,50 @@ def compute(cur, knower, operator: str, labels: list, rules: Rules, today: date)
         r = score_person(facts.get(lid, {}), today, rules)
         r["notes"] = notes_for(r)
         results[lid] = r
-    return people, results, facts
+    return knower, people, results, facts
 
 
-def write(cur, knower, people: list, results: dict) -> tuple[int, int]:
+def _supersede(cur, ids: list, reason: str) -> None:
+    for i in range(0, len(ids), 1000):
+        chunk = ids[i:i + 1000]
+        cur.execute("""UPDATE assertions SET removed_at = now(), removed_by = %s, removed_reason = %s
+                        WHERE id = ANY(%s) AND removed_at IS NULL""", (TOOL, reason, chunk))
+        if cur.rowcount != len(chunk):
+            raise RuntimeError(f"{reason}: expected {len(chunk)} rows, got {cur.rowcount}")
+
+
+def write(cur, knower, people: list, results: dict, run: dict) -> tuple[int, int, int]:
+    """knower: the live lead id compute() returned. run: {labels, as_of, report}, kept as the run's evidence row.
+    Returns (superseded, retired because no longer in the network, inserted)."""
     key = KEY_PREFIX + str(knower)
     cur.execute("""SELECT id, subject_lead_id, value, notes FROM assertions
-                    WHERE namespace = 'network' AND key = %s AND removed_at IS NULL AND subject_lead_id = ANY(%s)""",
-                (key, people))
-    remove, insert = write_plan(results, cur.fetchall())
-    for i in range(0, len(remove), 1000):
-        chunk = remove[i:i + 1000]
-        cur.execute("""UPDATE assertions SET removed_at = now(), removed_by = %s, removed_reason = 'superseded'
-                        WHERE id = ANY(%s) AND removed_at IS NULL""", (TOOL, chunk))
-        if cur.rowcount != len(chunk):
-            raise RuntimeError(f"superseding: expected {len(chunk)} rows, got {cur.rowcount}")
+                    WHERE namespace = 'network' AND key = %s AND removed_at IS NULL""", (key,))
+    active = cur.fetchall()
+    gone = leavers(people, active)
+    remove, insert = write_plan(results, [a for a in active if a[0] not in set(gone)])
+    _supersede(cur, remove, "superseded")
+    _supersede(cur, gone, "no longer in the network")
+    if insert:
+        # an observation needs evidence (schema 072): one enrichment_calls row records this run's inputs and counts
+        cur.execute("""INSERT INTO enrichment_calls (lead_id, api, endpoint, params, success, response, cost)
+                       VALUES (%s, 'relationship_strength', 'run', %s::jsonb, true, %s::jsonb, 0) RETURNING id""",
+                    (knower, json.dumps({"rules": RULES, "knower": str(knower), "network_labels": run["labels"],
+                                         "as_of": run["as_of"]}),
+                     json.dumps(run["report"], default=str)))
+        evidence = cur.fetchone()[0]
     for i in range(0, len(insert), 1000):
         chunk = insert[i:i + 1000]
-        cur.execute("""INSERT INTO assertions (subject_lead_id, namespace, key, value, notes, kind, asserted_by)
-                       SELECT s, 'network', %s, v, n, 'observation', %s
+        cur.execute("""INSERT INTO assertions (subject_lead_id, namespace, key, value, notes, kind, asserted_by,
+                                               evidence_enrichment_call_id)
+                       SELECT s, 'network', %s, v, n, 'observation', %s, %s
                          FROM unnest(%s::uuid[], %s::text[], %s::text[]) AS t(s, v, n)""",
-                    (key, TOOL, [c[0] for c in chunk], [c[1] for c in chunk], [c[2] for c in chunk]))
+                    (key, TOOL, evidence, [c[0] for c in chunk], [c[1] for c in chunk], [c[2] for c in chunk]))
         if cur.rowcount != len(chunk):
             raise RuntimeError(f"inserting: expected {len(chunk)} rows, got {cur.rowcount}")
     cur.execute("""SELECT subject_lead_id, count(*) FROM assertions
-                    WHERE namespace = 'network' AND key = %s AND removed_at IS NULL AND subject_lead_id = ANY(%s)
-                    GROUP BY 1""", (key, people))
+                    WHERE namespace = 'network' AND key = %s AND removed_at IS NULL GROUP BY 1""", (key,))
     assert_one_active(people, cur.fetchall())
-    return len(remove), len(insert)
+    return len(remove), len(gone), len(insert)
 
 
 def _weights(pairs: list) -> dict:
@@ -661,7 +674,7 @@ def main() -> int:
     cur = conn.cursor()
     if not a.write:
         cur.execute("SET TRANSACTION READ ONLY")
-    people, results, facts = compute(cur, a.knower, a.operator, a.network_label, rules, today)
+    knower, people, results, facts = compute(cur, a.knower, a.operator, a.network_label, rules, today)
     rep = report(results)
     rep.update(rules=RULES, as_of=today.isoformat(), with_profile=sum(1 for f in facts.values() if f.get("has_profile")))
     out = {"report": rep}
@@ -675,9 +688,10 @@ def main() -> int:
                           "parts": results[i]["parts"], "why": results[i]["why"],
                           "surprising": surprising(results[i])} for i in ids]
     if a.write:
-        removed, inserted = write(cur, a.knower, people, results)
+        removed, retired, inserted = write(cur, knower, people, results,
+                                           {"labels": a.network_label, "as_of": rep["as_of"], "report": rep})
         conn.commit()
-        rep.update(removed=removed, inserted=inserted)
+        rep.update(removed=removed, retired=retired, inserted=inserted)
     else:
         conn.rollback()
     if a.json:
@@ -692,7 +706,8 @@ def main() -> int:
             print(f"    {k:<12} {v}")
         for s in out.get("sample", []):
             print(f"  {s['score']:>3} {s['tier']:<6} {(s['name'] or '')[:28]:<28} {s['parts']}")
-        print(f"wrote: {rep['removed']} superseded, {rep['inserted']} inserted" if a.write
+        print(f"wrote: {rep['removed']} superseded, {rep['retired']} retired (left the network), "
+              f"{rep['inserted']} inserted" if a.write
               else "dry run: nothing written (pass --write)")
     return 0
 

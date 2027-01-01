@@ -225,6 +225,12 @@ jobs:
           export MARKETBASE_URL="postgresql://postgres:postgres@localhost:5432/postgres"
           python3 scripts/check_import_linkedin_archive.py
 
+      # Relationship Strength (rs-1.0): the write path on invented people, in one rolled-back transaction.
+      - name: Relationship Strength writes behave
+        run: |
+          export MARKETBASE_URL="postgresql://postgres:postgres@localhost:5432/postgres"
+          python3 scripts/check_relationship_strength.py
+
       # The MoltSets enrichment (108): tiers, cache-first fetch, fill-only apply, run record, on a fake API, rolled back.
       - name: MoltSets enrichment behaves
         run: |
