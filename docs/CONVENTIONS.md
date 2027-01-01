@@ -766,12 +766,16 @@ cached post activity and the engagers of their posts in `enrichment_calls`, empl
 spends nothing. Dry run by default; `--write` soft-removes the prior active row for the key and inserts the new one.
 
 **When the operator is the one who knows them, the same key holds Relationship Strength** (`tools/relationship_strength.py`,
-rules `rs-1.0`, `asserted_by relationship_strength@rs-1.0`): one number, 0-100, and a tier (strong 40+, medium 20-39,
+rules `rs-1.1`, `asserted_by relationship_strength@rs-1.1`): one number, 0-100, and a tier (strong 40+, medium 20-39,
 weak below 20) for every person in the operator's connection list, merged across every stored channel of the merged
-person: 1:1 chats, email, LinkedIn messages, meetings, events attended, shared groups, likes and comments both ways,
-shared jobs and schools, the operator's own marks, named list tags, shared connections and how long connected. `key`
-is `relationship_strength:<the operator's lead id>`; `notes` is JSON `{rules, tier, parts, why}`. Everyone in the
-network gets a number (the connection part is at least 1), and the tool fetches nothing. The operator's `connector:*`
+person: 1:1 chats, email and LinkedIn messages (two-way by volume and recency; one-way barely counts), meetings,
+events checked in to, small shared groups, likes and comments (their comments count most; the operator's own likes
+nothing), shared jobs and schools, and the operator's own marks. Being connected, list tags and shared connections do
+not count: they show no contact (the operator's first 20-person check, 2027-01-01). `key` is
+`relationship_strength:<the operator's lead id>`; `notes` is JSON `{rules, tier, parts, why}`. Everyone in the
+network gets a number (0 when nothing stored shows contact), and the tool fetches nothing. A chat held on a record
+never joined to the person's LinkedIn record counts for nobody until the two are merged; the dry run reports how many
+such 1:1 chats there are, and how many rows `--write` would supersede, retire and insert. The operator's `connector:*`
 marks are one part of the score and never override it. Whether a number reads as calculated (the operator's own) or
 estimated (a helper's), and who may see the parts, is decided by the view that reads the key, not stored. Dry run by
 default in a read-only transaction; `--write` soft-removes changed rows by id, inserts new ones, and checks inside the

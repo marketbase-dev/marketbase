@@ -167,7 +167,7 @@ jobs:
       - name: Relationship strength and light company fit (no database, no network)
         run: python3 tools/test_estimate_relationship_strength.py
 
-      - name: Relationship Strength rules rs-1.0 (no database, no network)
+      - name: Relationship Strength rules rs-1.1 (no database, no network)
         run: python3 tools/test_relationship_strength.py
 
       - name: Referrer inference parsers
@@ -225,7 +225,7 @@ jobs:
           export MARKETBASE_URL="postgresql://postgres:postgres@localhost:5432/postgres"
           python3 scripts/check_import_linkedin_archive.py
 
-      # Relationship Strength (rs-1.0): the write path on invented people, in one rolled-back transaction.
+      # Relationship Strength (rs-1.1): the write path on invented people, in one rolled-back transaction.
       - name: Relationship Strength writes behave
         run: |
           export MARKETBASE_URL="postgresql://postgres:postgres@localhost:5432/postgres"

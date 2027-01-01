@@ -1,43 +1,49 @@
 #!/usr/bin/env python3
 """relationship_strength.py - one Relationship Strength score, 0-100 with a tier, for everyone in an operator's network,
-merged from every source the instance already stores about each person. Rules version rs-1.0.
+merged from every source the instance already stores about each person. Rules version rs-1.1.
 
 Reads only what is stored. It calls no API, fetches nothing and spends nothing; a weekly re-run scores again from
-whatever the syncs have stored since. Everyone in the network gets a number: a person with no stored contact gets the
-connection floor (1 to 5, by how long they have been connected), never a blank.
+whatever the syncs have stored since. Everyone in the network gets a number: a person with no stored sign of contact
+scores 0, never a blank.
 
 The network is every live lead with a lead_sources row under one of the --network-label labels (the operator's
 connection list). The operator is the lead who knows them (--knower, a lead id, the suffix of the key) and the
 outbound_operators rows of --operator (display name), whose chats and messages are read.
 
-Parts (rules rs-1.0, Claude's defaults; not tuned by the operator, so say so when quoting a score):
-  whatsapp      1:1 chats (operator_chats direct): two-way 30, one-way 12; +10 at 20+ messages; +10 last < 12 months
-  email         operator_in_touch signal, email channel: two-way 20, one-way 8; +5 at 10+; +5 last < 12 months
-  linkedin_dm   lead_conversations / lead_messages: two-way 15, one-way 5; +5 at 10+; +5 last < 12 months
+Parts (rules rs-1.1: rs-1.0 revised from the operator's first 20-person check; being connected, list tags and shared
+connections no longer count, because none of them shows that the operator knows the person):
+  whatsapp      1:1 chats (operator_chats direct). Two-way by volume: 1-4 messages 8, 5-19 15, 20-99 25, 100+ 35;
+                +5 last under 12 months; halved when the last message is over 3 years old. One-way (only one side
+                wrote) 2.
+  email         operator_in_touch signal, email channel. Two-way: 1-4 6, 5-19 12, 20+ 20; +3 last under 12 months;
+                halved over 3 years. One-way 1.
+  linkedin_dm   lead_conversations / lead_messages. Two-way: 1-4 3, 5-19 6, 20-49 12, 50+ 18; +2 last under 12
+                months; halved over 3 years. One-way 0.
   meetings      the operator's calendar meetings (operator_ties signal): 1 15, 2-3 25, 4+ 35; +5 last < 12 months
-  events        events attended (luma / partiful guest rows): checked in once 10, twice or more 15; registered only 3
-  groups        messaging groups shared with the operator: one of 10 or fewer members 12, under the small-group size 8,
-                only larger groups 2
-  engagement    LinkedIn likes and comments both ways (lead_touches unipile:linkedin_*, post_engagements on the
-                operator's posts): their comments 1 8, 2+ 12; their likes 1 3, 2-5 6, 6+ 10; the operator's comments
-                on theirs 1 8, 2+ 12; the operator's likes on theirs 1 3, 2+ 6; cap 25
+  events        events attended (luma / partiful guest rows): checked in once 5, twice or more 10; registered only 0
+  groups        messaging groups shared with the operator: one of 10 or fewer members 12, under the small-group size 6,
+                only larger groups 0
+  engagement    LinkedIn likes and comments (lead_touches unipile:linkedin_*, post_engagements on the operator's posts):
+                their comments on the operator's posts 1 3, 2-4 6, 5+ 10; their likes 2-5 1, 6-19 3, 20+ 5 (one like
+                0); the operator's comments on theirs 1 2, 2+ 4; the operator's likes 0; cap 15
   history       shared jobs and schools from stored profiles (estimate_relationship_strength.shared_context: same
                 employer at the same time, same school in the same years; huge employers only in the same city), cap
-                30; else an earlier worked-together finding (operator_ties) 25
+                30; else an earlier worked-together finding (operator_ties) 20
   marks         the operator's own marks on the person (lead_tags): connector:willing 20, connector:maxed 20,
                 connector:warm 15, connector:pass_on_exploration 10, connector:cold -15, plus --mark TAG=POINTS;
                 between -15 and 25. A mark is one part of the score; it never sets or overrides it.
-  tags          list and event tags named by --tag TAG=POINTS (none by default), cap 15
-  mutuals       shared connections with the operator (operator_ties): 20+ 1, 100+ 3, 300+ 5
-  connected     how long connected (the connection list's own date): under 1 year 1, 1+ 2, 2+ 3, 5+ 4, 10+ 5;
-                unknown 1. Everyone in the network has this part, so nobody is left without a number.
-  When two records hold the same thing (chats synced now and an older snapshot; likes as touches and as post
-  engagements), the larger one counts, never both.
+  When two records hold the same thing (chats synced now and an older snapshot, or two snapshots on merged records;
+  likes as touches and as post engagements), the larger one counts, never both.
   Total: the sum, between 0 and 100. Tiers: strong 40+, medium 20-39, weak below 20.
 
-Writes (only with --write; the default is a dry run in a read-only transaction that writes nothing):
+  A chat the sync holds on a separate record (a WhatsApp contact never joined to the person's LinkedIn record) does
+  not count for that person until the two records are merged (merge_leads.py, pair_decisions.py). The dry run reports
+  how many 1:1 chats sit on people outside the network, as a measure of that gap.
+
+Writes (only with --write; the default is a dry run in a read-only transaction that writes nothing, and it reports how
+many rows a write would supersede, retire and insert):
   one assertion per person, namespace `network`, key `relationship_strength:<knower lead id>` (schema 112), value =
-  the score, notes = JSON {rules, tier, parts, why}, asserted_by relationship_strength@rs-1.0. A person whose score
+  the score, notes = JSON {rules, tier, parts, why}, asserted_by relationship_strength@rs-1.1. A person whose score
   and notes are unchanged is left alone; otherwise the active row is soft-removed by id (rowcount asserted) and a new
   row inserted, with the run's inputs and counts as its evidence (one enrichment_calls row, api relationship_strength).
   A person no longer in the network has their active row soft-removed ("no longer in the network"). Inside the same
@@ -45,7 +51,7 @@ Writes (only with --write; the default is a dry run in a read-only transaction t
   else any, or the run rolls back. Who may see which part is decided by the reading view, not here.
 
   python3 relationship_strength.py --client "Northwind" --knower <lead id> --operator "Ada Operator" \\
-      --network-label "Ada Operator 1st-degree connections" --dry-run --sample 20
+      --network-label "Ada Operator 1st-degree connections" --dry-run --sample 20 [--exclude <lead id>,...]
   python3 relationship_strength.py ... --write
 """
 from __future__ import annotations
@@ -61,21 +67,20 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-RULES = "rs-1.0"
+RULES = "rs-1.1"
 TOOL = f"relationship_strength@{RULES}"
 KEY_PREFIX = "relationship_strength:"
 TIERS = (("strong", 40), ("medium", 20), ("weak", 0))
 DEFAULT_MARKS = (("connector:willing", 20), ("connector:maxed", 20), ("connector:warm", 15),
                  ("connector:pass_on_exploration", 10), ("connector:cold", -15))
 SMALL_GROUP = 30          # fallback when the instance has no in_touch_small_group_size()
-PART_ORDER = ("whatsapp", "email", "linkedin_dm", "meetings", "events", "groups", "engagement", "history", "marks",
-              "tags", "mutuals", "connected")
+PART_ORDER = ("whatsapp", "email", "linkedin_dm", "meetings", "events", "groups", "engagement", "history", "marks")
+OLD_DAYS = 3 * 365        # a chat whose last message is older than this counts half
 
 
 @dataclass
 class Rules:
     marks: dict = field(default_factory=lambda: dict(DEFAULT_MARKS))
-    tags: dict = field(default_factory=dict)
     small_group: int = SMALL_GROUP
 
 
@@ -94,26 +99,39 @@ def _recent(last, today: date) -> bool:
     return bool(d and (today - d).days < 365)
 
 
+def _old(last, today: date) -> bool:
+    d = _d(last)
+    return bool(d and (today - d).days > OLD_DAYS)
+
+
 def tier(score: int) -> str:
     return next(name for name, low in TIERS if score >= low)
 
 
-CHAT_RULES = {  # two-way, one-way, volume threshold, volume bonus, recency bonus, label
-    "whatsapp": (30, 12, 20, 10, 10, "WhatsApp messages"),
-    "email": (20, 8, 10, 5, 5, "emails"),
-    "linkedin_dm": (15, 5, 10, 5, 5, "LinkedIn messages"),
+CHAT_RULES = {  # two-way points by message count (highest step first), one-way points, recency bonus, label
+    "whatsapp": (((100, 35), (20, 25), (5, 15), (1, 8)), 2, 5, "WhatsApp messages"),
+    "email": (((20, 20), (5, 12), (1, 6)), 1, 3, "emails"),
+    "linkedin_dm": (((50, 18), (20, 12), (5, 6), (1, 3)), 0, 2, "LinkedIn messages"),
 }
 
 
 def part_chat(kind: str, from_them: int, from_op: int, last, today: date) -> tuple[int, str | None]:
-    two, one, vol_at, vol, rec, label = CHAT_RULES[kind]
-    n = (from_them or 0) + (from_op or 0)
+    """Two-way chats count by volume and recency; a chat only one side wrote in barely counts."""
+    steps, one, rec, label = CHAT_RULES[kind]
+    them, op = from_them or 0, from_op or 0
+    n = them + op
     if not n:
         return 0, None
-    p = two if from_them and from_op else one
-    p += vol if n >= vol_at else 0
-    p += rec if _recent(last, today) else 0
-    return p, f"{n} {label} ({from_them or 0} from them), last {str(last)[:10] if last else 'unknown'}"
+    why = f"{n} {label} ({them} from them), last {str(last)[:10] if last else 'unknown'}"
+    if not (them and op):
+        return one, why + (", only from them" if them else ", only from the operator")
+    p = next(pts for at, pts in steps if n >= at)
+    if _recent(last, today):
+        p += rec
+    elif _old(last, today):
+        p //= 2
+        why += ", over 3 years ago"
+    return p, why
 
 
 def part_meetings(n: int, last, today: date) -> tuple[int, str | None]:
@@ -125,42 +143,41 @@ def part_meetings(n: int, last, today: date) -> tuple[int, str | None]:
 
 
 def part_events(checked_in: int, registered: int) -> tuple[int, str | None]:
+    """Only a check-in counts; registering for an event shows no contact."""
     if checked_in:
-        return (10 if checked_in == 1 else 15), f"checked in at {checked_in} event{'' if checked_in == 1 else 's'}"
-    if registered:
-        return 3, f"registered for {registered} event{'' if registered == 1 else 's'}, no check-in"
+        return (5 if checked_in == 1 else 10), f"checked in at {checked_in} event{'' if checked_in == 1 else 's'}"
     return 0, None
 
 
 def part_groups(smallest: int | None, n: int, small_limit: int) -> tuple[int, str | None]:
     if not n or not smallest:
         return 0, None
-    p = 12 if smallest <= 10 else 8 if smallest < small_limit else 2
+    p = 12 if smallest <= 10 else 6 if smallest < small_limit else 0
     return p, f"{n} shared group{'' if n == 1 else 's'}, smallest {smallest} members"
 
 
 def part_engagement(likes_them: int, comments_them: int, likes_op: int, comments_op: int) -> tuple[int, str | None]:
+    """Their comments on the operator's posts count most; a like is weak evidence and the operator's own likes none."""
     p, why = 0, []
     if comments_them:
-        p += 8 if comments_them == 1 else 12
+        p += 3 if comments_them == 1 else 6 if comments_them <= 4 else 10
         why.append(f"{comments_them} comments on the operator's posts")
     if likes_them:
-        p += 3 if likes_them == 1 else 6 if likes_them <= 5 else 10
+        p += 0 if likes_them == 1 else 1 if likes_them <= 5 else 3 if likes_them <= 19 else 5
         why.append(f"{likes_them} likes of the operator's posts")
     if comments_op:
-        p += 8 if comments_op == 1 else 12
+        p += 2 if comments_op == 1 else 4
         why.append(f"the operator commented {comments_op} times on theirs")
     if likes_op:
-        p += 3 if likes_op == 1 else 6
         why.append(f"the operator liked {likes_op} of theirs")
-    return min(25, p), ("; ".join(why) or None)
+    return min(15, p), ("; ".join(why) or None)
 
 
 def part_shared_history(points: int, why: list, worked_together: bool) -> tuple[int, str | None]:
     if points:
         return min(30, points), "; ".join(why)
     if worked_together:
-        return 25, "worked together (earlier finding)"
+        return 20, "worked together (earlier finding)"
     return 0, None
 
 
@@ -169,28 +186,6 @@ def part_marks(tags: set, weights: dict) -> tuple[int, str | None]:
     if not hit:
         return 0, None
     return max(-15, min(25, sum(weights[t] for t in hit))), "marked " + ", ".join(hit)
-
-
-def part_tags(tags: set, weights: dict) -> tuple[int, str | None]:
-    hit = sorted(t for t in tags if t in weights)
-    if not hit:
-        return 0, None
-    return min(15, sum(weights[t] for t in hit)), "tagged " + ", ".join(hit)
-
-
-def part_mutuals(n: int) -> tuple[int, str | None]:
-    if not n or n < 20:
-        return 0, None
-    return (5 if n >= 300 else 3 if n >= 100 else 1), f"{n} shared connections"
-
-
-def part_connected(connected_on, today: date) -> tuple[int, str]:
-    d = _d(connected_on)
-    if not d:
-        return 1, "connected, date unknown"
-    y = (today - d).days / 365.25
-    p = 5 if y >= 10 else 4 if y >= 5 else 3 if y >= 2 else 2 if y >= 1 else 1
-    return p, f"connected since {d.isoformat()}"
 
 
 def parse_meetings(s) -> tuple[int, str | None]:
@@ -205,24 +200,6 @@ def parse_chat(s) -> tuple[int, int, str | None] | None:
         return None
     n, mine = int(m.group(1)), int(m.group(2))
     return n - mine, mine, m.group(3)
-
-
-def parse_connected_on(v) -> str | None:
-    if v is None or v == "":
-        return None
-    s = str(v).strip()
-    if s.isdigit():
-        n = int(s)
-        return datetime.fromtimestamp(n / 1000 if n > 10**11 else n, tz=timezone.utc).date().isoformat()
-    if re.match(r"\d{4}-\d{2}-\d{2}", s):                 # ISO date or timestamp
-        d = _d(s)
-        return d.isoformat() if d else None
-    for fmt in ("%d %b %Y", "%m/%d/%y", "%m/%d/%Y"):
-        try:
-            return datetime.strptime(s[:11].strip(), fmt).date().isoformat()
-        except ValueError:
-            continue
-    return None
 
 
 def _bigger_chat(a, b):
@@ -258,9 +235,6 @@ def score_person(f: dict, today: date, rules: Rules) -> dict:
     put("history", part_shared_history(f.get("history_points", 0), f.get("history_why") or [],
                                        bool(f.get("worked_together"))))
     put("marks", part_marks(set(f.get("marks") or ()), rules.marks))
-    put("tags", part_tags(set(f.get("tags") or ()), rules.tags))
-    put("mutuals", part_mutuals(f.get("mutuals", 0)))
-    put("connected", part_connected(f.get("connected_on"), today))
     total = max(0, min(100, sum(parts.values())))
     return {"score": total, "tier": tier(total), "parts": parts, "why": why}
 
@@ -363,15 +337,23 @@ def surprising(r: dict) -> str | None:
         return "marked cold, still above weak"
     if r["tier"] == "weak" and p.get("history", 0) >= 10:
         return "worked or studied together, still weak"
-    if r["tier"] != "strong" and p.get("whatsapp", 0) >= 30:
-        return "two-way WhatsApp, not strong"
+    if r["tier"] != "strong" and p.get("whatsapp", 0) >= 25:
+        return "20+ two-way WhatsApp messages, not strong"
     return None
 
 
-def sample(results: dict, n: int = 20, seed: int = 1) -> list:
-    """n people spread across the tiers (about a third each), a few of them surprising. Deterministic per seed."""
+def mix(r: dict) -> str:
+    """The set of parts a score is made of, e.g. 'engagement+linkedin_dm'; 'none' for no stored contact."""
+    return "+".join(sorted(r["parts"])) or "none"
+
+
+def sample(results: dict, n: int = 20, seed: int = 1, exclude=()) -> list:
+    """n people spread across the tiers (about a third each) and, inside each tier, across source mixes (one person
+    per mix before a second of any), a few of them surprising. People in `exclude` (an earlier check) are never
+    picked. Deterministic per seed."""
     rng = random.Random(seed)
-    ids = sorted(results, key=str)
+    skip = {str(x) for x in exclude}
+    ids = sorted((i for i in results if str(i) not in skip), key=str)
     by_reason = collections.defaultdict(list)
     for i in ids:
         if (why := surprising(results[i])):
@@ -383,13 +365,27 @@ def sample(results: dict, n: int = 20, seed: int = 1) -> list:
         for why in sorted(by_reason):
             if by_reason[why] and len(picks) < want:
                 picks.append(by_reason[why].pop())
-    per_tier = {t: [i for i in ids if results[i]["tier"] == t and i not in picks] for t, _ in TIERS}
+    taken = set(picks)
     quota = {"strong": n * 3 // 10, "medium": n * 3 // 10}
     quota["weak"] = n - len(picks) - quota["strong"] - quota["medium"]
     for t, _ in TIERS:
-        pool = per_tier[t]
-        picks += rng.sample(pool, min(len(pool), max(0, quota[t])))
-    rest = [i for i in ids if i not in picks]
+        by_mix = collections.defaultdict(list)
+        for i in ids:
+            if results[i]["tier"] == t and i not in taken:
+                by_mix[mix(results[i])].append(i)
+        mixes = sorted(by_mix)
+        rng.shuffle(mixes)
+        for m in mixes:
+            rng.shuffle(by_mix[m])
+        got = 0
+        while got < quota[t] and any(by_mix.values()):
+            for m in mixes:
+                if by_mix[m] and got < quota[t]:
+                    i = by_mix[m].pop()
+                    picks.append(i)
+                    taken.add(i)
+                    got += 1
+    rest = [i for i in ids if i not in taken]
     picks += rng.sample(rest, min(len(rest), n - len(picks)))
     return sorted(picks[:n], key=lambda i: (-results[i]["score"], str(i)))
 
@@ -467,17 +463,16 @@ def load_facts(cur, knower, operator: str, labels: list, people: list, merged: d
         if not (lid := mine(lid)) or not s:
             continue
         d = facts.setdefault(lid, {})
+        # two merged records can each hold a snapshot of the same history: the larger one counts, never the sum
         n, last = parse_meetings(s.get("calendar"))
-        if n:
+        if n and n >= (d.get("meetings") or (0, None))[0]:
             d["meetings"] = (n, last)
         for k, name in (("whatsapp", "ties_whatsapp"), ("linkedin", "ties_linkedin")):
             c = parse_chat(s.get(k))
             if c:
-                d[name] = c
+                d[name] = _bigger_chat(d.get(name), c)
         if s.get("worked_together"):
             d["worked_together"] = True
-        if isinstance(s.get("shared_connections"), (int, float)):
-            d["mutuals"] = max(d.get("mutuals", 0), int(s["shared_connections"]))
 
     # likes and comments, both ways
     names = {"unipile:linkedin_post_reaction": "likes_from_them", "unipile:linkedin_post_comment": "comments_from_them",
@@ -530,22 +525,11 @@ def load_facts(cur, knower, operator: str, labels: list, people: list, merged: d
             add_fact(facts, lid, "events_checked_in", ci)
             add_fact(facts, lid, "events_registered", reg)
 
-    # tags: the operator's marks and list tags, both read from lead_tags
+    # the operator's marks, read from lead_tags (only the tags named in the rules count)
     cur.execute("SELECT lead_id, tag FROM lead_tags")
     for lid, tag in cur.fetchall():
         if (lid := mine(lid)):
-            d = facts.setdefault(lid, {})
-            d.setdefault("marks", set()).add(tag)
-            d.setdefault("tags", set()).add(tag)
-
-    # when they connected: the connection list's own date (epoch ms from a sync, 'Connected On' from an export)
-    cur.execute("""SELECT lead_id, coalesce(raw_data->>'Connected On', raw_data->>'created_at',
-                                            raw_data->>'connected_at')
-                     FROM lead_sources WHERE source_label = ANY(%s)""", (labels,))
-    for lid, v in cur.fetchall():
-        if (lid := mine(lid)) and (d0 := parse_connected_on(v)):
-            d = facts.setdefault(lid, {})
-            d["connected_on"] = min(d.get("connected_on") or d0, d0)
+            facts.setdefault(lid, {}).setdefault("marks", set()).add(tag)
 
     load_history(cur, knower, facts, want, merged)
     return facts, small
@@ -605,15 +589,47 @@ def _supersede(cur, ids: list, reason: str) -> None:
             raise RuntimeError(f"{reason}: expected {len(chunk)} rows, got {cur.rowcount}")
 
 
-def write(cur, knower, people: list, results: dict, run: dict) -> tuple[int, int, int]:
-    """knower: the live lead id compute() returned. run: {labels, as_of, report}, kept as the run's evidence row.
-    Returns (superseded, retired because no longer in the network, inserted)."""
+def plan(cur, knower, people: list, results: dict) -> tuple[list, list, list]:
+    """What a write would do, read only: (row ids to supersede, row ids to retire because the person left the network,
+    [(lead id, value, notes)] to insert). The dry run reports the counts; write() carries them out."""
     key = KEY_PREFIX + str(knower)
     cur.execute("""SELECT id, subject_lead_id, value, notes FROM assertions
                     WHERE namespace = 'network' AND key = %s AND removed_at IS NULL""", (key,))
     active = cur.fetchall()
     gone = leavers(people, active)
-    remove, insert = write_plan(results, [a for a in active if a[0] not in set(gone)])
+    gone_set = set(gone)
+    remove, insert = write_plan(results, [a for a in active if a[0] not in gone_set])
+    return remove, gone, insert
+
+
+def outside_chats(cur, operator: str, people: list, merged: dict) -> dict:
+    """1:1 chats of the operator whose other side is not a person in the network: their messages count for nobody
+    here. Some are people the operator never connected with on LinkedIn; others are the same person on a record never
+    joined to their LinkedIn record (merge_leads.py, pair_decisions.py). Read only."""
+    if not _has(cur, "operator_chats"):
+        return {"chats": 0, "chats_20_plus": 0}
+    want = set(people)
+    cur.execute("""SELECT ch.id, array_agg(DISTINCT i.lead_id) FILTER (WHERE i.lead_id IS NOT NULL),
+                          (SELECT count(*) FROM operator_chat_messages mm WHERE mm.chat_id = ch.id AND NOT mm.is_event)
+                     FROM operator_chats ch
+                     JOIN outbound_operators o ON o.id = ch.operator_id AND o.display_name = %s
+                     JOIN operator_chat_members m ON m.chat_id = ch.id AND NOT m.is_self
+                     LEFT JOIN lead_identities i ON (i.kind = 'whatsapp_lid' AND i.value = m.provider_member_id)
+                                                 OR (i.kind = 'whatsapp' AND i.value = m.phone)
+                    WHERE ch.kind = 'direct' GROUP BY ch.id""", (operator,))
+    chats = big = 0
+    for _, leads, n in cur.fetchall():
+        if not any(live_id(x, merged) in want for x in (leads or [])):
+            chats += 1
+            big += 1 if n >= 20 else 0
+    return {"chats": chats, "chats_20_plus": big}
+
+
+def write(cur, knower, people: list, results: dict, run: dict) -> tuple[int, int, int]:
+    """knower: the live lead id compute() returned. run: {labels, as_of, report}, kept as the run's evidence row.
+    Returns (superseded, retired because no longer in the network, inserted)."""
+    key = KEY_PREFIX + str(knower)
+    remove, gone, insert = plan(cur, knower, people, results)
     _supersede(cur, remove, "superseded")
     _supersede(cur, gone, "no longer in the network")
     if insert:
@@ -659,16 +675,19 @@ def main() -> int:
     ap.add_argument("--network-label", action="append", required=True,
                     help="lead_sources label of the operator's connection list (repeatable)")
     ap.add_argument("--mark", action="append", default=[], help="an extra operator mark, TAG=POINTS (repeatable)")
-    ap.add_argument("--tag", action="append", default=[], help="a list or event tag that counts, TAG=POINTS")
     ap.add_argument("--as-of", default=None, help="the date recency is measured from (default today)")
     ap.add_argument("--sample", type=int, default=0, help="print N sample people with their parts")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--exclude", action="append", default=[],
+                    help="lead ids never to sample, comma-separated or repeated (the people of an earlier check)")
+    ap.add_argument("--show", action="append", default=[],
+                    help="lead ids to print with their parts, comma-separated or repeated (to follow a check's people)")
     ap.add_argument("--json", action="store_true", help="print the report (and sample) as JSON")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--dry-run", action="store_true", help="the default: read-only transaction, nothing written")
     g.add_argument("--write", action="store_true", help="write the scores")
     a = ap.parse_args()
-    rules = Rules(marks={**dict(DEFAULT_MARKS), **_weights(a.mark)}, tags=_weights(a.tag))
+    rules = Rules(marks={**dict(DEFAULT_MARKS), **_weights(a.mark)})
     today = date.fromisoformat(a.as_of) if a.as_of else date.today()
     conn = connect(a.client)
     cur = conn.cursor()
@@ -677,16 +696,29 @@ def main() -> int:
     knower, people, results, facts = compute(cur, a.knower, a.operator, a.network_label, rules, today)
     rep = report(results)
     rep.update(rules=RULES, as_of=today.isoformat(), with_profile=sum(1 for f in facts.values() if f.get("has_profile")))
+    rep["outside_chats"] = outside_chats(cur, a.operator, people, _merged(cur))
     out = {"report": rep}
-    if a.sample:
-        ids = sample(results, a.sample, a.seed)
+    split = lambda vals: [x.strip() for v in vals for x in v.split(",") if x.strip()]  # noqa: E731
+
+    def describe(ids):
         cur.execute("SELECT id, name, current_company, current_title, linkedin_url FROM leads WHERE id = ANY(%s)",
                     (ids,))
         info = {r[0]: r[1:] for r in cur.fetchall()}
-        out["sample"] = [{"lead_id": str(i), "name": info[i][0], "company": info[i][1], "title": info[i][2],
-                          "linkedin_url": info[i][3], "score": results[i]["score"], "tier": results[i]["tier"],
-                          "parts": results[i]["parts"], "why": results[i]["why"],
-                          "surprising": surprising(results[i])} for i in ids]
+        return [{"lead_id": str(i), "name": info[i][0], "company": info[i][1], "title": info[i][2],
+                 "linkedin_url": info[i][3], "score": results[i]["score"], "tier": results[i]["tier"],
+                 "parts": results[i]["parts"], "why": results[i]["why"],
+                 "surprising": surprising(results[i])} for i in ids]
+    if a.sample:
+        out["sample"] = describe(sample(results, a.sample, a.seed, split(a.exclude)))
+    if a.show:
+        by_str = {str(i): i for i in results}
+        missing = [x for x in split(a.show) if x not in by_str]
+        if missing:
+            print(f"warning: not in the network (merged away or left): {', '.join(missing)}", file=sys.stderr)
+        out["show"] = describe([by_str[x] for x in split(a.show) if x in by_str])
+    if not a.write:
+        sup, gone, ins = plan(cur, knower, people, results)
+        rep["would_write"] = {"supersede": len(sup), "retire": len(gone), "insert": len(ins)}
     if a.write:
         removed, retired, inserted = write(cur, knower, people, results,
                                            {"labels": a.network_label, "as_of": rep["as_of"], "report": rep})
@@ -704,11 +736,17 @@ def main() -> int:
         print("  people scored from each source:")
         for k, v in rep["by_source"].items():
             print(f"    {k:<12} {v}")
-        for s in out.get("sample", []):
+        oc = rep["outside_chats"]
+        print(f"  1:1 chats with someone outside the network: {oc['chats']} ({oc['chats_20_plus']} with 20+ messages)")
+        for s in out.get("sample", []) + out.get("show", []):
             print(f"  {s['score']:>3} {s['tier']:<6} {(s['name'] or '')[:28]:<28} {s['parts']}")
-        print(f"wrote: {rep['removed']} superseded, {rep['retired']} retired (left the network), "
-              f"{rep['inserted']} inserted" if a.write
-              else "dry run: nothing written (pass --write)")
+        if a.write:
+            print(f"wrote: {rep['removed']} superseded, {rep['retired']} retired (left the network), "
+                  f"{rep['inserted']} inserted")
+        else:
+            w = rep["would_write"]
+            print(f"dry run: nothing written. --write would supersede {w['supersede']}, retire {w['retire']} "
+                  f"and insert {w['insert']} rows")
     return 0
 
 
