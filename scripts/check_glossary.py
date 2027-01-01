@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Glossary check: fail any text being written that uses a retired term.
 
-The canonical list is the **Retired terms** table in `~/.claude/GLOSSARY.md`.
-Public repos cannot read that file (it names clients elsewhere), so they carry
-an export, `scripts/glossary-retired.json`, written by `--export` and asserted
-fresh by `--check-export` wherever the glossary itself is present.
+The canonical list is the **Retired terms** table in `~/.claude/GLOSSARY.md`,
+a private file. This public repo carries an export,
+`scripts/glossary-retired.json`, written by `--export` and asserted fresh by
+`--check-export` wherever the glossary itself is present. The export holds ONLY
+rows whose `public` column is `yes`; a row marked `no`, left blank, or written
+without the column is private and never leaves that file. Where the glossary is
+present every row is still enforced locally; CI enforces the public rows.
 
 What is scanned is **lines being added**, never the whole file: history that
 names a retired term stands, and the old code is rewritten ticket by ticket.
@@ -17,9 +20,9 @@ Modes:
   --diff BASE              scan lines added since BASE (a ref or a SHA)
   --repo                   pick BASE for the current checkout: the merge base
                            with origin/main on a branch, HEAD~1 on main
-  --export OUT.json        write the retired-terms table as JSON
-  --check-export OUT.json  fail if OUT.json differs from the table
-  --self-test              prove the matcher catches and spares what it should
+  --export OUT.json        write the PUBLIC rows of the retired-terms table as JSON
+  --check-export OUT.json  fail if OUT.json differs from the public rows
+  --self-test              prove the parser and matcher on built-in fixtures
 
 Exit 0 clean, 1 hits (listed on stdout), 2 misuse.
 """
@@ -40,16 +43,13 @@ EXEMPT = re.compile(r"(^|/)(GLOSSARY\.md|glossary-retired\.json|check_glossary\.
                     r"require-glossary-terms\.py|memory/[^/]+\.md|CHANGELOG[^/]*)$")
 
 
-def load_terms(source: Path | None = None) -> list[dict]:
-    """Rows of {pattern, use_instead, retired}. From the JSON export when given
-    one, otherwise parsed out of the glossary's Retired terms table."""
-    if source and source.suffix == ".json":
-        return json.loads(source.read_text())
-    md = (source or GLOSSARY).read_text()
+def parse_table(md: str) -> list[tuple[dict, bool]]:
+    """(row, is_public) for each row of the Retired terms table. A row is public
+    only when its fourth cell is exactly `yes`: private is the default."""
     tail = md.split("## Retired terms", 1)
     if len(tail) != 2:
         raise SystemExit("GLOSSARY.md has no '## Retired terms' section")
-    rows = []
+    out = []
     for line in tail[1].splitlines():
         if not line.startswith("|") or set(line.strip()) <= set("|-"):
             continue
@@ -58,11 +58,22 @@ def load_terms(source: Path | None = None) -> list[dict]:
         cells = [c.strip() for c in re.split(r"\s\|\s", line.strip().strip("|"))]
         if len(cells) < 3 or cells[0] == "pattern":
             continue
-        rows.append({"pattern": cells[0].strip("`"), "use_instead": cells[1],
-                     "retired": cells[2]})
-    if not rows:
+        public = len(cells) >= 4 and cells[3].strip().strip("|").strip().lower() == "yes"
+        out.append(({"pattern": cells[0].strip("`"), "use_instead": cells[1],
+                     "retired": cells[2]}, public))
+    if not out:
         raise SystemExit("GLOSSARY.md: Retired terms table is empty")
-    return rows
+    return out
+
+
+def load_terms(source: Path | None = None, public_only: bool = False) -> list[dict]:
+    """Rows of {pattern, use_instead, retired}. From the JSON export when given
+    one (it holds public rows only), otherwise parsed out of the glossary's
+    Retired terms table: every row, or with public_only the rows marked public."""
+    if source and source.suffix == ".json":
+        return json.loads(source.read_text())
+    rows = parse_table((source or GLOSSARY).read_text())
+    return [r for r, public in rows if public or not public_only]
 
 
 def compile_terms(rows):
@@ -136,22 +147,38 @@ def report(hits) -> int:
     return 1
 
 
-def self_test(terms) -> int:
-    should_hit = ["the lead DB has it", "lead-database rows", "gtmdb track",
-                  "tag = 'state:removed_from_monitoring'", "tag = 'excluded:sdr_bdr'",
-                  "excluded_target", "reason manual_removal", "removed from monitoring",
-                  "kick_connection_send"]
-    should_pass = ["MarketBase holds it", "ignored:comp_intel_target",
-                   "excluded_role:investor", "leading database vendor",
-                   "state:removed_from_monitoring glossary-ok", "kick_connection_worker",
-                   "exclude_targets()", "lead_db_track", "bridge.lead_db(client)",
-                   "drop label excluded:sdr_bdr"]
+# Fixtures for --self-test: invented terms, so the public script names no real
+# retired term. They exercise what the real table relies on: word boundaries,
+# case, a regex alternation with a bare pipe, a quoted form, the ok token, and
+# the public column (yes exports; no, blank or missing stays private).
+FIXTURE_MD = """## Retired terms
+
+| pattern | use instead | retired | public |
+|---|---|---|---|
+| `\\bwidget[ _-]?stores?\\b` | Gadget hub | 2000-01-01 | yes |
+| `\\b(frob|frobnicate)_queue\\b` | `work_queue` | 2000-01-01 | no |
+| `['"]zap:[a-z_]+['"]` | the tag `zapped:x` | 2000-01-01 | |
+| `old phrase` | new phrase | 2000-01-01 |
+"""
+
+
+def self_test(_terms=None) -> int:
+    parsed = parse_table(FIXTURE_MD)
+    rows = [r for r, _ in parsed]
+    public = [r["pattern"] for r, p in parsed if p]
+    terms = compile_terms(rows)
+    should_hit = ["the Widget Store has it", "widget-stores rows", "frob_queue",
+                  "frobnicate_queue", "tag = 'zap:foo'", "an old phrase here"]
+    should_pass = ["widgetstorefront", "gadget hub", "frob_queues_x", "zap:foo",
+                   "the old phrase glossary-ok", "work_queue"]
     bad = [s for s in should_hit if not scan_lines([s], terms)]
     bad += [s for s in should_pass if scan_lines([s], terms)]
+    if len(rows) != 4 or public != [rows[0]["pattern"]]:
+        bad.append(f"public column: {len(rows)} rows, public={public}")
     if bad:
         print("glossary self-test FAILED on: " + "; ".join(repr(b) for b in bad))
         return 1
-    print(f"glossary self-test ok ({len(terms)} terms)")
+    print(f"glossary self-test ok ({len(rows)} fixture terms, {len(public)} public)")
     return 0
 
 
@@ -180,21 +207,30 @@ def main() -> int:
     rows = load_terms(source)
     terms = compile_terms(rows)
 
-    if a.export:
-        a.export.write_text(json.dumps(rows, indent=2) + "\n")
-        print(f"glossary: exported {len(rows)} terms to {a.export}")
-        return 0
-    if a.check_export:
-        if not GLOSSARY.exists():
+    if a.export or a.check_export:
+        if a.terms is not None and a.terms.suffix == ".json":
+            print("glossary: --export/--check-export read the canonical GLOSSARY.md, not a JSON")
+            return 2
+        if a.terms is None and not GLOSSARY.exists():
+            if a.export:
+                print("glossary: canonical GLOSSARY.md absent here, nothing to export")
+                return 2
             print("glossary: canonical GLOSSARY.md absent here, export not compared")
             return 0
-        if json.loads(a.check_export.read_text()) != rows:
+        public_rows = load_terms(a.terms, public_only=True)
+    if a.export:
+        a.export.write_text(json.dumps(public_rows, indent=2) + "\n")
+        print(f"glossary: exported {len(public_rows)} public terms of {len(rows)} "
+              f"to {a.export} (rows not marked public stay private)")
+        return 0
+    if a.check_export:
+        if json.loads(a.check_export.read_text()) != public_rows:
             print(f"glossary: {a.check_export} is STALE; run --export {a.check_export}")
             return 1
         print("glossary: export is current")
         return 0
     if a.self_test:
-        return self_test(terms)
+        return self_test()
     if a.text:
         text = sys.stdin.read() if a.text == "-" else Path(a.text).read_text()
         return report(scan_lines(text.splitlines(), terms, a.text))
