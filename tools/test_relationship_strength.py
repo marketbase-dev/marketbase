@@ -217,6 +217,17 @@ def test_sample_spreads_across_tiers():
     check(picks == R.sample(people, 20, seed=7), "the same seed picks the same people")
 
 
+def test_sample_takes_one_of_each_surprise_first():
+    people = _people()
+    people["odd-strong"] = {"score": 60, "tier": "strong", "parts": {"history": 30, "marks": 25, "connected": 5},
+                            "why": []}
+    people["odd-cold"] = {"score": 25, "tier": "medium", "parts": {"linkedin_dm": 40, "marks": -15}, "why": []}
+    picks = R.sample(people, 20, seed=3)
+    kinds = {R.surprising(people[p]) for p in picks} - {None}
+    check({"strong without any direct message or meeting", "marked cold, still above weak",
+           "marked by the operator, still weak"} <= kinds, f"one of each kind of surprise: {kinds}")
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for t in tests:

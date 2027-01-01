@@ -361,8 +361,17 @@ def sample(results: dict, n: int = 20, seed: int = 1) -> list:
     """n people spread across the tiers (about a third each), a few of them surprising. Deterministic per seed."""
     rng = random.Random(seed)
     ids = sorted(results, key=str)
-    odd = [i for i in ids if surprising(results[i])]
-    picks = rng.sample(odd, min(len(odd), max(3, n // 6)))
+    by_reason = collections.defaultdict(list)
+    for i in ids:
+        if (why := surprising(results[i])):
+            by_reason[why].append(i)
+    for pool in by_reason.values():
+        rng.shuffle(pool)
+    picks, want = [], max(3, n // 6)
+    while len(picks) < want and any(by_reason.values()):   # one of each kind of surprise before a second of any
+        for why in sorted(by_reason):
+            if by_reason[why] and len(picks) < want:
+                picks.append(by_reason[why].pop())
     per_tier = {t: [i for i in ids if results[i]["tier"] == t and i not in picks] for t, _ in TIERS}
     quota = {"strong": n * 3 // 10, "medium": n * 3 // 10}
     quota["weak"] = n - len(picks) - quota["strong"] - quota["medium"]
