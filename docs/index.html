@@ -151,6 +151,23 @@ footer a{color:var(--accent);text-decoration:none}
   header a.nav:not(.keep){display:none}
   .hero{padding:40px 0 40px}section{padding:42px 0}
 }
+
+/* SQL sandbox */
+#try{padding:56px 0 24px}
+.sbx{margin-top:22px;background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:18px}
+.sbx textarea{width:100%;min-height:96px;resize:vertical;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--code-bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:12px}
+.sbx-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 14px}
+.sbx-bar button{font:600 14px/1 inherit;font-family:inherit;border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:8px;padding:9px 12px;cursor:pointer}
+.sbx-bar button[data-run]{background:var(--accent);border-color:var(--accent);color:#fff}
+.sbx-bar button:disabled{opacity:.5;cursor:default}
+.sbx-bar span{color:var(--muted);font-size:13.5px;margin-left:auto}
+.sbx-tw{overflow:auto;max-height:340px;border:1px solid var(--border);border-radius:8px}
+.sbx table{border-collapse:collapse;width:100%;font-size:13.5px}
+.sbx th,.sbx td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
+.sbx th{position:sticky;top:0;background:var(--code-bg);font-weight:620}
+.sbx-m{color:var(--muted);font-size:13.5px;margin:8px 0 0}
+.sbx-e{color:var(--bad);font-size:14px;margin:0}
+.sbx-note{color:var(--muted);font-size:13.5px;margin-top:12px}
 </style>
 <script src="/track/consent.js"></script>
 <script src="/track/events.js" defer></script>
@@ -278,6 +295,24 @@ footer a{color:var(--accent);text-decoration:none}
   <p class="thesis">MarketBase makes go-to-market data <span>sourced, cached, versioned, explainable and replayable.</span></p>
 </div></section>
 
+<section id="try"><div class="wrap">
+  <h2>Try it: ask a GTM database a question</h2>
+  <p>This is a real SQL database running in your browser, loaded with 100 invented leads, their enrichment calls,
+     scores and routing decisions. Nothing to sign up for, nothing leaves your machine.</p>
+  <div class="sbx" id="sbx">
+    <textarea spellcheck="false" aria-label="SQL query">SELECT full_name, title, company, score FROM leads JOIN scores ON scores.lead_id = leads.id WHERE qualifier = 'icp' AND version = 4 AND score > 80 ORDER BY score DESC</textarea>
+    <div class="sbx-bar">
+      <button type="button" data-run disabled>Run query</button>
+      <button type="button" data-q="SELECT name FROM sqlite_master WHERE type = 'table'">Tables</button>
+      <button type="button" data-q="SELECT vendor, COUNT(*) AS calls, SUM(from_cache) AS served_from_cache, SUM(cost_credits) AS credits FROM enrichment_calls GROUP BY vendor">Cache savings by vendor</button>
+      <button type="button" data-q="SELECT a.lead_id, a.score AS icp_v3, b.score AS icp_v4, b.reason FROM scores a JOIN scores b ON a.lead_id = b.lead_id AND a.version = 3 AND b.version = 4 WHERE a.score > 80 AND b.score <= 80">Who dropped from v3 to v4</button>
+      <span data-status>Loading the sandbox...</span>
+    </div>
+    <div data-out></div>
+    <p class="sbx-note">Synthetic data: every person and company is invented. Read-only. Tables: leads, enrichment_calls, scores, routing_decisions. Press Ctrl or Cmd + Enter to run.</p>
+  </div>
+</div></section>
+
 <section id="ask"><div class="wrap">
   <h2>Ask it the questions nobody can currently answer</h2>
   <p>Your agent has the whole database. These are real questions, and the answers exist because
@@ -330,5 +365,6 @@ footer a{color:var(--accent);text-decoration:none}
      <a href="https://github.com/marketbase-dev/marketbase/issues">Issues</a></p>
 </div></footer>
 
+<script src="/sandbox/sandbox.js" defer></script>
 </body>
 </html>
