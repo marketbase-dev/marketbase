@@ -55,6 +55,11 @@
     "retired": "2026-12-08"
   },
   {
+    "pattern": "\\borg[ _-]?fit[ _-]?grade\\b",
+    "use_instead": "Org bucket (P1 to P4; A is P1, B is P2, C is P3, D is P4)",
+    "retired": "2026-12-22"
+  },
+  {
     "pattern": "\\bkick_connection_send\\b",
     "use_instead": "`kick_connection_worker` (the function that exists)",
     "retired": "2026-10-17"
