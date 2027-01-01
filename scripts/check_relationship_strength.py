@@ -72,8 +72,9 @@ def seed(cur):
                         (B, rep, f"rs-check-{rep}-{i}"))
     cur.execute("""INSERT INTO signals (subject_lead_id, enricher_name, payload) VALUES (%s, 'operator_ties', %s)""",
                 (B, json.dumps({"operator": OP, "signals": {"calendar": "2 meetings, last 2030-02-01"}})))
-    # two ties snapshots on records later merged into one person: the larger (3 meetings) must count, in either order
-    for lid, cal in ((C, "3 meetings, last 2029-01-01"), (A, "1 meeting, last 2030-03-01")):
+    # two ties snapshots on records later merged into one person: the larger (3 meetings) must count. It sits on A,
+    # which is read first, so code that lets the later snapshot overwrite the earlier one fails here (it keeps 1)
+    for lid, cal in ((A, "3 meetings, last 2029-01-01"), (C, "1 meeting, last 2030-03-01")):
         cur.execute("""INSERT INTO signals (subject_lead_id, enricher_name, payload) VALUES (%s, 'operator_ties', %s)""",
                     (lid, json.dumps({"operator": OP, "signals": {"calendar": cal}})))
     cur.execute("INSERT INTO lead_tags (lead_id, tag, tagged_by) VALUES (%s, 'connector:willing', 'rs-check')", (A,))

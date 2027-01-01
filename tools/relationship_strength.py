@@ -11,7 +11,8 @@ connection list). The operator is the lead who knows them (--knower, a lead id, 
 outbound_operators rows of --operator (display name), whose chats and messages are read.
 
 Parts (rules rs-1.1: rs-1.0 revised from the operator's first 20-person check; being connected, list tags and shared
-connections no longer count, because none of them shows that the operator knows the person):
+connections no longer count, because none of them shows that the operator knows the person. The weights are still
+Claude's choices, tuned to the operator's marks rather than set by the operator, so say so when quoting a score):
   whatsapp      1:1 chats (operator_chats direct). Two-way by volume: 1-4 messages 8, 5-19 15, 20-99 25, 100+ 35;
                 +5 last under 12 months; halved when the last message is over 3 years old. One-way (only one side
                 wrote) 2.
