@@ -79,10 +79,9 @@ def test_engagement():
 
 
 def test_events():
-    check(pts(R.part_events(0, 0)) == 0, "none")
-    check(pts(R.part_events(0, 2)) == 0, "registered, never checked in: nothing")
-    check(pts(R.part_events(1, 1)) == 5, "checked in once: 5")
-    check(pts(R.part_events(3, 3)) == 10, "checked in 2+: 10")
+    check(pts(R.part_events(0)) == 0, "none")
+    check(pts(R.part_events(1)) == 5, "checked in once: 5")
+    check(pts(R.part_events(3)) == 10, "checked in 2+: 10")
 
 
 def test_marks_are_a_part_not_an_override():
@@ -112,8 +111,8 @@ def test_everyone_gets_a_number():
 
 def test_passive_facts_score_nothing():
     # rs-1.1: the operator's first check marked people with only these "too high" ("I don't know that person")
-    facts = {"connected_on": "2010-01-01", "tags": {"audience:crm"}, "mutuals": 400, "events_registered": 2,
-             "likes_from_operator": 3, "likes_from_them": 1, "group_smallest": 300, "groups": 2}
+    facts = {"connected_on": "2010-01-01", "tags": {"audience:crm"}, "mutuals": 400, "likes_from_operator": 3,
+             "likes_from_them": 1, "group_smallest": 300, "groups": 2}
     r = R.score_person(facts, TODAY, R.Rules())
     check(r["score"] == 0, f"being connected, tags, shared connections, big groups and single likes: 0: {r}")
 

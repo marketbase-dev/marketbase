@@ -20,7 +20,8 @@ connections no longer count, because none of them shows that the operator knows 
   linkedin_dm   lead_conversations / lead_messages. Two-way: 1-4 3, 5-19 6, 20-49 12, 50+ 18; +2 last under 12
                 months; halved over 3 years. One-way 0.
   meetings      the operator's calendar meetings (operator_ties signal): 1 15, 2-3 25, 4+ 35; +5 last < 12 months
-  events        events attended (luma / partiful guest rows): checked in once 5, twice or more 10; registered only 0
+  events        events attended (luma / partiful guest rows): checked in once 5, twice or more 10; registering
+                alone counts nothing
   groups        messaging groups shared with the operator: one of 10 or fewer members 12, under the small-group size 6,
                 only larger groups 0
   engagement    LinkedIn likes and comments (lead_touches unipile:linkedin_*, post_engagements on the operator's posts):
@@ -64,7 +65,7 @@ import re
 import sys
 import uuid
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date
 from pathlib import Path
 
 RULES = "rs-1.1"
@@ -142,7 +143,7 @@ def part_meetings(n: int, last, today: date) -> tuple[int, str | None]:
     return p, f"{n} meeting{'' if n == 1 else 's'}, last {str(last)[:10] if last else 'unknown'}"
 
 
-def part_events(checked_in: int, registered: int) -> tuple[int, str | None]:
+def part_events(checked_in: int) -> tuple[int, str | None]:
     """Only a check-in counts; registering for an event shows no contact."""
     if checked_in:
         return (5 if checked_in == 1 else 10), f"checked in at {checked_in} event{'' if checked_in == 1 else 's'}"
@@ -227,7 +228,7 @@ def score_person(f: dict, today: date, rules: Rules) -> dict:
             put(kind, part_chat(kind, c[0], c[1], c[2], today))
     n, last = f.get("meetings") or (0, None)
     put("meetings", part_meetings(n, last, today))
-    put("events", part_events(f.get("events_checked_in", 0), f.get("events_registered", 0)))
+    put("events", part_events(f.get("events_checked_in", 0)))
     put("groups", part_groups(f.get("group_smallest"), f.get("groups", 0), rules.small_group))
     put("engagement", part_engagement(max(f.get("likes_from_them", 0), f.get("post_likes_from_them", 0)),
                                       max(f.get("comments_from_them", 0), f.get("post_comments_from_them", 0)),
@@ -407,7 +408,7 @@ def _has(cur, relation: str) -> bool:
     return bool(cur.fetchone()[0])
 
 
-def load_facts(cur, knower, operator: str, labels: list, people: list, merged: dict) -> tuple[dict, int]:
+def load_facts(cur, knower, operator: str, people: list, merged: dict) -> tuple[dict, int]:
     """Every stored fact per live person in `people`. Returns (facts, small-group size)."""
     want = set(people)
     facts: dict = {}
@@ -456,7 +457,7 @@ def load_facts(cur, knower, operator: str, labels: list, people: list, merged: d
             add_chat(facts, lid, "email", (int(e.get("from_them") or 0), int(e.get("from_operator") or 0),
                                            e.get("last")))
 
-    # the earlier ties snapshot: calendar meetings, chats as of then, worked together, shared connections
+    # the earlier ties snapshot: calendar meetings, chats as of then, worked together
     cur.execute("""SELECT DISTINCT ON (subject_lead_id) subject_lead_id, payload->'signals'
                      FROM signals WHERE enricher_name = 'operator_ties' AND payload->>'operator' = %s
                       AND subject_lead_id IS NOT NULL ORDER BY subject_lead_id, enriched_at DESC""", (operator,))
@@ -466,7 +467,8 @@ def load_facts(cur, knower, operator: str, labels: list, people: list, merged: d
         d = facts.setdefault(lid, {})
         # two merged records can each hold a snapshot of the same history: the larger one counts, never the sum
         n, last = parse_meetings(s.get("calendar"))
-        if n and n >= (d.get("meetings") or (0, None))[0]:
+        old_n, old_last = d.get("meetings") or (0, None)
+        if n and (n, last or "") > (old_n, old_last or ""):    # more meetings win; on a tie, the later date
             d["meetings"] = (n, last)
         for k, name in (("whatsapp", "ties_whatsapp"), ("linkedin", "ties_linkedin")):
             c = parse_chat(s.get(k))
@@ -515,16 +517,12 @@ def load_facts(cur, knower, operator: str, labels: list, people: list, merged: d
     # events
     cur.execute("""SELECT lead_id,
                           count(DISTINCT source_label) FILTER (WHERE raw_data->>'checked_in_at' IS NOT NULL
-                                                                 OR raw_data->>'Checked in' = 'Yes'),
-                          count(DISTINCT source_label) FILTER (WHERE coalesce(raw_data->>'approval_status',
-                                                                              raw_data->>'Status', '')
-                                                                     IN ('approved', 'Approved', 'Going'))
+                                                                 OR raw_data->>'Checked in' = 'Yes')
                      FROM lead_sources WHERE source_type IN ('luma_event_guest', 'partiful_event_guest')
                     GROUP BY 1""")
-    for lid, ci, reg in cur.fetchall():
+    for lid, ci in cur.fetchall():
         if (lid := mine(lid)):
             add_fact(facts, lid, "events_checked_in", ci)
-            add_fact(facts, lid, "events_registered", reg)
 
     # the operator's marks, read from lead_tags (only the tags named in the rules count)
     cur.execute("SELECT lead_id, tag FROM lead_tags")
@@ -572,7 +570,7 @@ def compute(cur, knower, operator: str, labels: list, rules: Rules, today: date)
     people = load_network(cur, labels, merged, knower)
     if not people:
         raise SystemExit(f"nobody in the network labels {labels}")
-    facts, rules.small_group = load_facts(cur, knower, operator, labels, people, merged)
+    facts, rules.small_group = load_facts(cur, knower, operator, people, merged)
     results = {}
     for lid in people:
         r = score_person(facts.get(lid, {}), today, rules)
@@ -710,7 +708,17 @@ def main() -> int:
                  "parts": results[i]["parts"], "why": results[i]["why"],
                  "surprising": surprising(results[i])} for i in ids]
     if a.sample:
-        out["sample"] = describe(sample(results, a.sample, a.seed, split(a.exclude)))
+        merged = _merged(cur)
+        exclude = []
+        for x in split(a.exclude):   # an id merged away since the earlier check stands for the person it became
+            try:
+                exclude.append(str(live_id(uuid.UUID(x), merged)))
+            except ValueError:
+                raise SystemExit(f"--exclude: not a lead id: {x!r}")
+        outside = [x for x in exclude if x not in {str(i) for i in results}]
+        if outside:
+            print(f"warning: --exclude ids not in the network: {', '.join(outside)}", file=sys.stderr)
+        out["sample"] = describe(sample(results, a.sample, a.seed, exclude))
     if a.show:
         by_str = {str(i): i for i in results}
         missing = [x for x in split(a.show) if x not in by_str]
