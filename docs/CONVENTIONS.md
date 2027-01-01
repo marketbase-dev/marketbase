@@ -760,10 +760,22 @@ one of these tags, and never removes one.
 A 0-100 estimate of how well a **helper** (a connector with warmth willing) knows one person in their network (112).
 The assertion sits on the person; the key names the helper, so one person can hold a strength for several helpers.
 `value` is the score; `notes` carries the tool version, the two components (interaction, shared context) and the
-evidence. Written only by `tools/estimate_relationship_strength.py` (`asserted_by estimate_relationship_strength@<version>`,
+evidence. For a helper, written by `tools/estimate_relationship_strength.py` (`asserted_by estimate_relationship_strength@<version>`,
 the version is `VERSION` in the tool; the weights are Claude's defaults, not the operator's). It reads stored data only (the helper's
 cached post activity and the engagers of their posts in `enrichment_calls`, employment and education in `signals`) and
 spends nothing. Dry run by default; `--write` soft-removes the prior active row for the key and inserts the new one.
+
+**When the operator is the one who knows them, the same key holds Relationship Strength** (`tools/relationship_strength.py`,
+rules `rs-1.0`, `asserted_by relationship_strength@rs-1.0`): one number, 0-100, and a tier (strong 40+, medium 20-39,
+weak below 20) for every person in the operator's connection list, merged across every stored channel of the merged
+person: 1:1 chats, email, LinkedIn messages, meetings, events attended, shared groups, likes and comments both ways,
+shared jobs and schools, the operator's own marks, named list tags, shared connections and how long connected. `key`
+is `relationship_strength:<the operator's lead id>`; `notes` is JSON `{rules, tier, parts, why}`. Everyone in the
+network gets a number (the connection part is at least 1), and the tool fetches nothing. The operator's `connector:*`
+marks are one part of the score and never override it. Whether a number reads as calculated (the operator's own) or
+estimated (a helper's), and who may see the parts, is decided by the view that reads the key, not stored. Dry run by
+default in a read-only transaction; `--write` soft-removes changed rows by id, inserts new ones, and checks inside the
+transaction that every person in the network holds exactly one active row.
 
 Interaction (reactions, comments, reposts on each other's posts, both ways) counts for more than shared context (same
 employer at the same time, same school and years, same YC batch), because it is the stronger evidence of an actual
