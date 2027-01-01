@@ -34,6 +34,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 GLOSSARY = Path(os.environ.get("GLOSSARY_MD", Path.home() / ".claude" / "GLOSSARY.md"))
@@ -175,6 +176,13 @@ def self_test(_terms=None) -> int:
     bad += [s for s in should_pass if scan_lines([s], terms)]
     if len(rows) != 4 or public != [rows[0]["pattern"]]:
         bad.append(f"public column: {len(rows)} rows, public={public}")
+    # The rows --export writes come from this same call: only the public one.
+    with tempfile.TemporaryDirectory() as d:
+        fx = Path(d) / "GLOSSARY.md"
+        fx.write_text(FIXTURE_MD)
+        exported = load_terms(fx, public_only=True)
+    if exported != [rows[0]]:
+        bad.append(f"export would write {len(exported)} rows, expected only the public one")
     if bad:
         print("glossary self-test FAILED on: " + "; ".join(repr(b) for b in bad))
         return 1
