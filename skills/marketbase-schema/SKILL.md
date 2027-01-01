@@ -105,4 +105,4 @@ network, from post interaction and shared employer, school or YC batch. For a he
 `estimate_relationship_strength.py` (dry run by default, `--write` to record), is versioned in `asserted_by`, and is
 not connector warmth, which is the operator's own judgement; see `docs/CONVENTIONS.md`. With the operator as the one who knows them,
 `relationship_strength.py` writes the same key: one merged Relationship Strength (0-100 and a tier) for everyone in the
-operator's network, from every stored channel (rules rs-1.0).
+operator's network, from every stored channel (rules rs-1.1).

@@ -72,6 +72,11 @@ def seed(cur):
                         (B, rep, f"rs-check-{rep}-{i}"))
     cur.execute("""INSERT INTO signals (subject_lead_id, enricher_name, payload) VALUES (%s, 'operator_ties', %s)""",
                 (B, json.dumps({"operator": OP, "signals": {"calendar": "2 meetings, last 2030-02-01"}})))
+    # two ties snapshots on records later merged into one person: the larger (3 meetings) must count. It sits on A,
+    # which is read first, so code that lets the later snapshot overwrite the earlier one fails here (it keeps 1)
+    for lid, cal in ((A, "3 meetings, last 2029-01-01"), (C, "1 meeting, last 2030-03-01")):
+        cur.execute("""INSERT INTO signals (subject_lead_id, enricher_name, payload) VALUES (%s, 'operator_ties', %s)""",
+                    (lid, json.dumps({"operator": OP, "signals": {"calendar": cal}})))
     cur.execute("INSERT INTO lead_tags (lead_id, tag, tagged_by) VALUES (%s, 'connector:willing', 'rs-check')", (A,))
     job = {"company_name": "Rs Check Widgets", "job_start_date": "2020-01-01", "job_end_date": "2023-01-01"}
     for lid in (K, A):
@@ -107,6 +112,8 @@ def main() -> int:
               str(people))
         check("messages on the merged record count on the live person", facts[A].get("linkedin_dm") == (2, 2, "2030-03-01"),
               str(facts.get(A)))
+        check("two snapshots on merged records keep the larger, not the last read",
+              facts[A].get("meetings") == (3, "2029-01-01"), str(facts.get(A)))
         check("another operator's likes do not count", facts[B].get("likes_from_them") == 3, str(facts.get(B)))
         check("meetings from the operator's calendar", facts[B].get("meetings") == (2, "2030-02-01"), str(facts.get(B)))
         check("a shared employer from stored profiles counts", results[A]["parts"].get("history", 0) > 0,
