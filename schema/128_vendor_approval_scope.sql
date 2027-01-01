@@ -3,7 +3,7 @@
 -- approved, not only that something was: the credit ceiling and the exact request.
 --
 -- Until now the ceiling and the search were whatever the first caller passed; the row held neither, so a row approved
--- for "about 57 credits, these titles, these places" would have bound any query and any ceiling its first caller chose.
+-- for one specific search and ceiling would have bound any query and any ceiling its first caller chose.
 -- A caller that honours a per-use row now reads:
 --
 --   max_credits  the most the approved use may spend, in the vendor's own credits. NULL on rows that predate this.
